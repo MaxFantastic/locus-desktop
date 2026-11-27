@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import ctypes
+import inspect
 import json
+import logging
 import os
 import platform
 import shutil
@@ -9,10 +12,14 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Coroutine, Deque, Dict, List, Optional, Tuple, TypeVar
 
 import httpx
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 @dataclass
@@ -56,6 +63,41 @@ def _devicectl_available() -> bool:
     return platform.system() == "Darwin" and shutil.which("xcrun") is not None
 
 
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+def _normalize_udid(udid: str) -> str:
+    return udid.replace("-", "").strip().lower()
+
+
+def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    if platform.system() == "Windows":
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+                timeout=5,
+                check=False,
+            )
+            proc.wait(timeout=2)
+            return
+        except Exception:
+            pass
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
 class DeviceManager:
     """Unified iPhone virtual location backend across Windows (pymobiledevice3) and macOS (pymobiledevice3 + devicectl)."""
 
@@ -63,10 +105,50 @@ class DeviceManager:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._loop_lock = threading.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop_thread: Optional[threading.Thread] = None
         self._tunneld_proc: Optional[subprocess.Popen[bytes]] = None
-        # Persistent pymobiledevice3 DVT LocationSimulation sessions keyed by device_id
+        self._tunneld_stderr_lines: Deque[str] = deque(maxlen=40)
+        self._last_discovery_error: Optional[str] = None
+        # Persistent pymobiledevice3 DVT LocationSimulation sessions keyed by device UDID
         self._dvt_sessions: Dict[str, Dict[str, Any]] = {}
         self._cached_devices: Dict[str, DeviceInfo] = {}
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._loop_lock:
+            if self._loop is not None and self._loop.is_running():
+                return self._loop
+            loop = asyncio.new_event_loop()
+            ready = threading.Event()
+
+            def _runner() -> None:
+                asyncio.set_event_loop(loop)
+                ready.set()
+                loop.run_forever()
+
+            thread = threading.Thread(target=_runner, name="locus-pm3-asyncio", daemon=True)
+            thread.start()
+            ready.wait(timeout=5.0)
+            self._loop = loop
+            self._loop_thread = thread
+            return loop
+
+    def _run_async(self, coro: Coroutine[Any, Any, T], timeout: float = 20.0) -> T:
+        loop = self._ensure_loop()
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        return future.result(timeout=timeout)
+
+    def _shutdown_loop(self) -> None:
+        with self._loop_lock:
+            loop = self._loop
+            thread = self._loop_thread
+            self._loop = None
+            self._loop_thread = None
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2.0)
 
     def get_environment_status(self) -> Dict[str, Any]:
         system = platform.system()
@@ -86,6 +168,8 @@ class DeviceManager:
         elif system == "Darwin":
             if not devicectl_ok and not tunneld_ok:
                 hints.append("请安装 Xcode 或启动 pymobiledevice3 隧道以控制真机。")
+        if self._last_discovery_error:
+            hints.append(f"设备检测异常：{self._last_discovery_error}")
 
         return {
             "platform": system,
@@ -110,6 +194,34 @@ class DeviceManager:
             pass
         return False, 0
 
+    def _start_stderr_drain(self, proc: subprocess.Popen[bytes]) -> None:
+        self._tunneld_stderr_lines.clear()
+        stream = proc.stderr
+        if stream is None:
+            return
+
+        def _drain() -> None:
+            try:
+                for raw_line in iter(stream.readline, b""):
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if line:
+                        self._tunneld_stderr_lines.append(line)
+            except Exception:
+                pass
+            finally:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_drain, name="locus-tunneld-stderr", daemon=True).start()
+
+    def _recent_tunneld_stderr(self) -> str:
+        lines = [line for line in self._tunneld_stderr_lines if line]
+        if not lines:
+            return ""
+        return " | ".join(lines[-4:])
+
     def start_tunneld(self) -> Dict[str, Any]:
         running, count = self._probe_tunneld()
         if running:
@@ -122,7 +234,7 @@ class DeviceManager:
         if system == "Windows" and not is_windows_admin():
             raise DeviceControlError("请右键「以管理员身份运行」Locus，否则 Windows 无法创建 CoreDevice 虚拟网卡隧道。")
 
-        # Launch tunneld as a child process using current python interpreter or CLI
+        # Launch tunneld as a child process using current python interpreter or bundled sidecar CLI
         cmd = self._pymobiledevice3_cmd(["remote", "tunneld"])
         creationflags = 0
         if system == "Windows":
@@ -136,53 +248,83 @@ class DeviceManager:
                     stderr=subprocess.PIPE,
                     creationflags=creationflags,
                 )
+                self._start_stderr_drain(self._tunneld_proc)
 
-        # Wait up to 4s for tunneld HTTP endpoint to start listening
-        for _ in range(20):
+        # Wait up to 12s for PyInstaller unpack + tunneld HTTP endpoint startup
+        for _ in range(60):
             time.sleep(0.2)
             ok, cnt = self._probe_tunneld()
             if ok:
+                # Give tunneld a brief window (up to ~3s) to auto-establish the tunnel for plugged-in USB devices
+                if cnt == 0:
+                    for _ in range(8):
+                        time.sleep(0.4)
+                        _, cnt = self._probe_tunneld()
+                        if cnt > 0:
+                            break
                 return {"started": True, "alreadyRunning": False, "activeTunnelCount": cnt}
             if self._tunneld_proc and self._tunneld_proc.poll() is not None:
-                stderr = ""
-                if self._tunneld_proc.stderr:
-                    stderr = self._tunneld_proc.stderr.read().decode("utf-8", errors="ignore").strip()
+                # Give stderr drain thread a moment to capture final lines
+                time.sleep(0.15)
+                stderr = self._recent_tunneld_stderr()
                 raise DeviceControlError(f"启动隧道失败：{stderr or '请确认已安装 Apple Devices 驱动并以管理员运行。'}")
 
-        return {"started": True, "alreadyRunning": False, "activeTunnelCount": 0}
+        stderr = self._recent_tunneld_stderr()
+        raise DeviceControlError(
+            f"隧道服务启动超时，未在 49151 端口就绪。{f'日志：{stderr}' if stderr else '请确认已以管理员身份运行且未被防火墙拦截。'}"
+        )
 
     def stop_tunneld(self) -> None:
         with self._lock:
             self._close_all_dvt_sessions()
             if self._tunneld_proc and self._tunneld_proc.poll() is None:
-                self._tunneld_proc.terminate()
-                try:
-                    self._tunneld_proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    self._tunneld_proc.kill()
+                _terminate_process_tree(self._tunneld_proc)
             self._tunneld_proc = None
+        self._shutdown_loop()
 
     def auto_mount_ddi(self, udid: str) -> Dict[str, Any]:
         if not _pymobiledevice3_available():
             raise DeviceControlError("未检测到 pymobiledevice3。")
-        cmd = self._pymobiledevice3_cmd(["mounter", "auto-mount", "--udid", udid])
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()
-            raise DeviceControlError(err or "自动挂载开发者镜像失败，请检查网络与设备信任状态。")
-        return {"ok": True, "message": "开发者镜像挂载成功"}
+        try:
+            self._run_async(self._auto_mount_ddi_async(udid), timeout=45.0)
+            return {"ok": True, "message": "开发者镜像挂载成功"}
+        except DeviceControlError:
+            raise
+        except Exception as exc:
+            raise DeviceControlError(self._translate_pm3_error(str(exc), udid)) from exc
+
+    async def _auto_mount_ddi_async(self, udid: str) -> None:
+        from pymobiledevice3.exceptions import AlreadyMountedError
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.services.mobile_image_mounter import auto_mount
+
+        lockdown = await _maybe_await(create_using_usbmux(serial=udid))
+        try:
+            try:
+                await _maybe_await(auto_mount(lockdown))
+            except AlreadyMountedError:
+                return
+        finally:
+            if hasattr(lockdown, "close"):
+                await _maybe_await(lockdown.close())
 
     def list_devices(self) -> List[Dict[str, Any]]:
         devices_by_udid: Dict[str, DeviceInfo] = {}
 
         # 1. Active pymobiledevice3 RSD tunnels (iOS 17+ on Windows & macOS)
         tunnel_map = self._fetch_tunneld_entries()
+        tunnel_by_norm = {_normalize_udid(u): (u, addr, port) for u, (addr, port) in tunnel_map.items()}
+        matched_tunnel_norms = set()
 
-        # 2. USB usbmux devices via pymobiledevice3 (works on Windows with Apple Devices/iTunes & macOS)
+        # 2. USB/Network usbmux devices via pymobiledevice3 (works on Windows with Apple Devices/iTunes & macOS)
         for usb_dev in self._list_usbmux_devices():
             udid = usb_dev["udid"]
-            tunnel_entry = tunnel_map.get(udid)
-            if tunnel_entry:
+            norm = _normalize_udid(udid)
+            tunnel_hit = tunnel_by_norm.get(norm)
+            transport = usb_dev.get("transport") or "usb"
+            if tunnel_hit:
+                matched_tunnel_norms.add(norm)
+                _, addr, port = tunnel_hit
                 devices_by_udid[udid] = DeviceInfo(
                     id=udid,
                     udid=udid,
@@ -190,12 +332,12 @@ class DeviceManager:
                     model=usb_dev["model"],
                     osVersion=usb_dev["osVersion"],
                     kind="physical",
-                    transport="usb",
+                    transport=transport,
                     connectionState="connected",
                     developerModeEnabled=usb_dev.get("developerModeEnabled"),
                     backend="pymobiledevice3_rsd",
-                    rsdAddress=tunnel_entry[0],
-                    rsdPort=tunnel_entry[1],
+                    rsdAddress=addr,
+                    rsdPort=port,
                 )
             else:
                 # On Windows without tunneld yet for iOS 17+, still show device so user sees it & can start tunnel
@@ -209,15 +351,15 @@ class DeviceManager:
                     model=usb_dev["model"],
                     osVersion=usb_dev["osVersion"],
                     kind="physical",
-                    transport="usb",
+                    transport=transport,
                     connectionState=state,
                     developerModeEnabled=usb_dev.get("developerModeEnabled"),
                     backend=backend,
                 )
 
         # Include any Wi-Fi / RSD tunnel entries not returned by USB usbmux
-        for udid, (addr, port) in tunnel_map.items():
-            if udid not in devices_by_udid:
+        for norm, (udid, addr, port) in tunnel_by_norm.items():
+            if norm not in matched_tunnel_norms and udid not in devices_by_udid:
                 devices_by_udid[udid] = DeviceInfo(
                     id=udid,
                     udid=udid,
@@ -329,44 +471,151 @@ class DeviceManager:
             pass
         return result
 
+    def _lookup_tunnel_for_udid(self, udid: str) -> Optional[Tuple[str, int]]:
+        tunnels = self._fetch_tunneld_entries()
+        if udid in tunnels:
+            return tunnels[udid]
+        norm = _normalize_udid(udid)
+        for key, pair in tunnels.items():
+            if _normalize_udid(key) == norm:
+                return pair
+        return None
+
     def _list_usbmux_devices(self) -> List[Dict[str, Any]]:
         if not _pymobiledevice3_available():
             return []
-        out: List[Dict[str, Any]] = []
         try:
-            from pymobiledevice3 import usbmux
-            from pymobiledevice3.lockdown import create_using_usbmux
+            devices = self._run_async(self._list_usbmux_devices_async(), timeout=10.0)
+            self._last_discovery_error = None
+            return devices
+        except Exception as exc:
+            self._last_discovery_error = str(exc)
+            logger.exception("Failed to list usbmux devices: %s", exc)
+            return []
 
-            for mux_dev in usbmux.list_devices():
-                udid = getattr(mux_dev, "serial", None)
-                if not udid:
-                    continue
-                name = f"iPhone ({udid[:6]})"
-                model = "iPhone"
-                os_ver = "17+"
-                dev_mode: Optional[bool] = None
-                try:
-                    lockdown = create_using_usbmux(serial=udid, autopair=False)
-                    vals = lockdown.all_values or {}
-                    name = vals.get("DeviceName") or name
-                    model = vals.get("ProductType") or model
-                    os_ver = vals.get("ProductVersion") or os_ver
-                    if "DeveloperModeStatus" in vals:
-                        dev_mode = bool(vals.get("DeveloperModeStatus"))
-                except Exception:
-                    pass
-                out.append(
-                    {
-                        "udid": udid,
-                        "name": name,
-                        "model": model,
-                        "osVersion": os_ver,
-                        "developerModeEnabled": dev_mode,
-                    }
-                )
-        except Exception:
-            pass
+    async def _list_usbmux_devices_async(self) -> List[Dict[str, Any]]:
+        from pymobiledevice3 import usbmux
+        from pymobiledevice3.lockdown import create_using_usbmux
+
+        raw_devices = await _maybe_await(usbmux.list_devices())
+        by_udid: Dict[str, Tuple[Any, bool]] = {}
+        for mux_dev in raw_devices or []:
+            udid = getattr(mux_dev, "serial", None)
+            if not udid:
+                continue
+            conn_type = str(getattr(mux_dev, "connection_type", "") or "")
+            is_usb = conn_type.upper() == "USB" or bool(getattr(mux_dev, "is_usb", False))
+            existing = by_udid.get(udid)
+            if existing is None or (is_usb and not existing[1]):
+                by_udid[udid] = (mux_dev, is_usb)
+
+        out: List[Dict[str, Any]] = []
+        for udid, (mux_dev, is_usb) in by_udid.items():
+            name = f"iPhone ({udid[:6]})"
+            model = "iPhone"
+            os_ver = "17+"
+            dev_mode: Optional[bool] = None
+            conn_type = getattr(mux_dev, "connection_type", None)
+            lockdown = None
+            try:
+                kwargs: Dict[str, Any] = {"serial": udid, "autopair": False}
+                if conn_type:
+                    kwargs["connection_type"] = conn_type
+                lockdown = await _maybe_await(create_using_usbmux(**kwargs))
+                vals = getattr(lockdown, "all_values", None) or {}
+                name = vals.get("DeviceName") or name
+                model = vals.get("ProductType") or model
+                os_ver = vals.get("ProductVersion") or os_ver
+                if "DeveloperModeStatus" in vals:
+                    dev_mode = bool(vals.get("DeveloperModeStatus"))
+                elif hasattr(lockdown, "get_developer_mode_status"):
+                    try:
+                        dev_mode = bool(await _maybe_await(lockdown.get_developer_mode_status()))
+                    except Exception:
+                        pass
+            except Exception as exc:
+                logger.warning("Failed to query lockdown info for %s: %s", udid, exc)
+            finally:
+                if lockdown is not None and hasattr(lockdown, "close"):
+                    try:
+                        await _maybe_await(lockdown.close())
+                    except Exception:
+                        pass
+            out.append(
+                {
+                    "udid": udid,
+                    "name": name,
+                    "model": model,
+                    "osVersion": os_ver,
+                    "transport": "usb" if is_usb else "wifi",
+                    "developerModeEnabled": dev_mode,
+                }
+            )
         return out
+
+    async def _open_dvt_session_async(self, addr: str, port: int) -> Dict[str, Any]:
+        from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+        from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
+
+        rsd = RemoteServiceDiscoveryService((addr, int(port)))
+        dvt: Any = None
+        loc_sim: Any = None
+        async_dvt = False
+        try:
+            await _maybe_await(rsd.connect())
+            try:
+                from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+
+                async_dvt = True
+                dvt = DvtProvider(rsd)
+                await dvt.__aenter__()
+                loc_sim = LocationSimulation(dvt)
+                if hasattr(loc_sim, "__aenter__"):
+                    await loc_sim.__aenter__()
+            except ImportError:
+                from pymobiledevice3.services.dvt.dvt_secure_socket_proxy import DvtSecureSocketProxyService
+
+                dvt = DvtSecureSocketProxyService(rsd)
+                dvt.__enter__()
+                loc_sim = LocationSimulation(dvt)
+            return {
+                "rsd": rsd,
+                "dvt": dvt,
+                "loc_sim": loc_sim,
+                "async_dvt": async_dvt,
+                "addr": addr,
+                "port": int(port),
+            }
+        except Exception:
+            await self._close_session_objects_async(
+                {"rsd": rsd, "dvt": dvt, "loc_sim": loc_sim, "async_dvt": async_dvt}
+            )
+            raise
+
+    async def _close_session_objects_async(self, session: Dict[str, Any]) -> None:
+        loc_sim = session.get("loc_sim")
+        dvt = session.get("dvt")
+        rsd = session.get("rsd")
+        async_dvt = bool(session.get("async_dvt"))
+
+        if loc_sim is not None and hasattr(loc_sim, "__aexit__"):
+            try:
+                await loc_sim.__aexit__(None, None, None)
+            except Exception:
+                pass
+        if dvt is not None:
+            try:
+                if async_dvt and hasattr(dvt, "__aexit__"):
+                    await dvt.__aexit__(None, None, None)
+                elif hasattr(dvt, "__exit__"):
+                    dvt.__exit__(None, None, None)
+            except Exception:
+                pass
+        if rsd is not None and hasattr(rsd, "close"):
+            try:
+                await _maybe_await(rsd.close())
+            except Exception:
+                pass
 
     def _pm3_rsd_set_location(self, dev: DeviceInfo, lat: float, lon: float) -> None:
         if not _pymobiledevice3_available():
@@ -375,9 +624,9 @@ class DeviceManager:
         # Refresh tunnel address if missing
         addr, port = dev.rsdAddress, dev.rsdPort
         if not addr or not port:
-            tunnels = self._fetch_tunneld_entries()
-            if dev.udid in tunnels:
-                addr, port = tunnels[dev.udid]
+            hit = self._lookup_tunnel_for_udid(dev.udid)
+            if hit:
+                addr, port = hit
                 dev.rsdAddress, dev.rsdPort = addr, port
             else:
                 raise DeviceControlError(
@@ -385,83 +634,126 @@ class DeviceManager:
                 )
 
         with self._lock:
-            session = self._dvt_sessions.get(dev.udid)
-            if session is None:
-                try:
-                    from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
-                    from pymobiledevice3.services.dvt.dvt_secure_socket_proxy import DvtSecureSocketProxyService
-                    from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
-
-                    rsd = RemoteServiceDiscoveryService((addr, int(port)))
-                    rsd.connect()
-                    dvt = DvtSecureSocketProxyService(rsd)
-                    dvt.__enter__()
-                    loc_sim = LocationSimulation(dvt)
-                    session = {"rsd": rsd, "dvt": dvt, "loc_sim": loc_sim}
-                    self._dvt_sessions[dev.udid] = session
-                except Exception as exc:
-                    self._close_dvt_session(dev.udid)
-                    raise DeviceControlError(self._translate_pm3_error(str(exc), dev.name)) from exc
-
+            had_cached_session = dev.udid in self._dvt_sessions
             try:
-                session["loc_sim"].set(lat, lon)
-            except Exception as exc:
+                self._run_async(self._pm3_rsd_set_location_async(dev, addr, int(port), lat, lon), timeout=20.0)
+                return
+            except Exception as first_exc:
                 self._close_dvt_session(dev.udid)
-                raise DeviceControlError(self._translate_pm3_error(str(exc), dev.name)) from exc
+                if had_cached_session:
+                    # Stale session or rotated tunnel port: refresh tunnel and retry once
+                    hit = self._lookup_tunnel_for_udid(dev.udid)
+                    if hit:
+                        dev.rsdAddress, dev.rsdPort = hit
+                        try:
+                            self._run_async(
+                                self._pm3_rsd_set_location_async(dev, hit[0], int(hit[1]), lat, lon),
+                                timeout=20.0,
+                            )
+                            return
+                        except Exception as retry_exc:
+                            self._close_dvt_session(dev.udid)
+                            raise DeviceControlError(
+                                self._translate_pm3_error(str(retry_exc), dev.name)
+                            ) from retry_exc
+                raise DeviceControlError(self._translate_pm3_error(str(first_exc), dev.name)) from first_exc
+
+    async def _pm3_rsd_set_location_async(
+        self, dev: DeviceInfo, addr: str, port: int, lat: float, lon: float
+    ) -> None:
+        session = self._dvt_sessions.get(dev.udid)
+        if session is not None and (session.get("addr") != addr or session.get("port") != port):
+            self._dvt_sessions.pop(dev.udid, None)
+            await self._close_session_objects_async(session)
+            session = None
+
+        if session is None:
+            session = await self._open_dvt_session_async(addr, port)
+            self._dvt_sessions[dev.udid] = session
+
+        await _maybe_await(session["loc_sim"].set(lat, lon))
 
     def _pm3_rsd_clear_location(self, dev: DeviceInfo) -> None:
         with self._lock:
-            session = self._dvt_sessions.get(dev.udid)
-            if session is not None:
-                try:
-                    session["loc_sim"].clear()
-                except Exception:
-                    pass
-                self._close_dvt_session(dev.udid)
-                return
-
-        if dev.rsdAddress and dev.rsdPort and _pymobiledevice3_available():
             try:
-                from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
-                from pymobiledevice3.services.dvt.dvt_secure_socket_proxy import DvtSecureSocketProxyService
-                from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
-
-                with RemoteServiceDiscoveryService((dev.rsdAddress, int(dev.rsdPort))) as rsd:
-                    with DvtSecureSocketProxyService(rsd) as dvt:
-                        LocationSimulation(dvt).clear()
+                self._run_async(self._pm3_rsd_clear_location_async(dev), timeout=15.0)
             except Exception:
                 pass
 
+    async def _pm3_rsd_clear_location_async(self, dev: DeviceInfo) -> None:
+        session = self._dvt_sessions.pop(dev.udid, None)
+        if session is not None:
+            try:
+                await _maybe_await(session["loc_sim"].clear())
+            except Exception:
+                pass
+            await self._close_session_objects_async(session)
+            return
+
+        addr, port = dev.rsdAddress, dev.rsdPort
+        if (not addr or not port) and _pymobiledevice3_available():
+            hit = self._lookup_tunnel_for_udid(dev.udid)
+            if hit:
+                addr, port = hit
+
+        if addr and port and _pymobiledevice3_available():
+            temp_session = None
+            try:
+                temp_session = await self._open_dvt_session_async(addr, int(port))
+                await _maybe_await(temp_session["loc_sim"].clear())
+            except Exception:
+                pass
+            finally:
+                if temp_session is not None:
+                    await self._close_session_objects_async(temp_session)
+
     def _pm3_legacy_set_location(self, udid: str, lat: float, lon: float) -> None:
         try:
-            from pymobiledevice3.lockdown import create_using_usbmux
-            from pymobiledevice3.services.simulate_location import DtSimulateLocation
-
-            lockdown = create_using_usbmux(serial=udid)
-            DtSimulateLocation(lockdown).set(lat, lon)
+            self._run_async(self._pm3_legacy_set_location_async(udid, lat, lon), timeout=15.0)
         except Exception as exc:
             raise DeviceControlError(self._translate_pm3_error(str(exc), udid)) from exc
 
+    async def _pm3_legacy_set_location_async(self, udid: str, lat: float, lon: float) -> None:
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.services.simulate_location import DtSimulateLocation
+
+        lockdown = await _maybe_await(create_using_usbmux(serial=udid))
+        try:
+            await _maybe_await(DtSimulateLocation(lockdown).set(lat, lon))
+        finally:
+            if hasattr(lockdown, "close"):
+                await _maybe_await(lockdown.close())
+
     def _pm3_legacy_clear_location(self, udid: str) -> None:
         try:
-            from pymobiledevice3.lockdown import create_using_usbmux
-            from pymobiledevice3.services.simulate_location import DtSimulateLocation
-
-            lockdown = create_using_usbmux(serial=udid)
-            DtSimulateLocation(lockdown).clear()
+            self._run_async(self._pm3_legacy_clear_location_async(udid), timeout=15.0)
         except Exception:
             pass
+
+    async def _pm3_legacy_clear_location_async(self, udid: str) -> None:
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.services.simulate_location import DtSimulateLocation
+
+        lockdown = await _maybe_await(create_using_usbmux(serial=udid))
+        try:
+            await _maybe_await(DtSimulateLocation(lockdown).clear())
+        finally:
+            if hasattr(lockdown, "close"):
+                await _maybe_await(lockdown.close())
 
     def _close_dvt_session(self, udid: str) -> None:
         session = self._dvt_sessions.pop(udid, None)
         if not session:
             return
+        if self._loop is not None and self._loop.is_running():
+            try:
+                self._run_async(self._close_session_objects_async(session), timeout=5.0)
+                return
+            except Exception:
+                pass
         try:
-            session["dvt"].__exit__(None, None, None)
-        except Exception:
-            pass
-        try:
-            session["rsd"].close()
+            if not session.get("async_dvt") and session.get("dvt") is not None:
+                session["dvt"].__exit__(None, None, None)
         except Exception:
             pass
 
@@ -472,7 +764,7 @@ class DeviceManager:
     @staticmethod
     def _translate_pm3_error(raw: str, device_name: str) -> str:
         lower = raw.lower()
-        if "developer" in lower or "invalidservice" in lower:
+        if "developer" in lower or "invalidservice" in lower or "developerdiskimage" in lower:
             return f"无法连接到「{device_name}」定位服务，请开启 iPhone 开发者模式并确保开发者镜像已挂载。"
         if "pair" in lower or "trust" in lower or "passcode" in lower or "locked" in lower:
             return f"请解锁「{device_name}」屏幕并在手机弹窗中点击“信任此电脑”。"

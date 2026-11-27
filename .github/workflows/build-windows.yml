@@ -36,6 +36,10 @@ jobs:
           pip install -r sidecar/requirements.txt
           python scripts/generate_icons.py
           python sidecar/build_sidecar.py
+          src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 version
+          src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 remote --help
+          src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 lockdown --help
+          src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 mounter --help
 
       - name: Install frontend dependencies & run tests
         run: |

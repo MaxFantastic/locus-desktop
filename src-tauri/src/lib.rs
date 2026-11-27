@@ -84,6 +84,16 @@ fn spawn_sidecar(app: &tauri::AppHandle, state: &BackendState) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn kill_process_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -105,6 +115,8 @@ pub fn run() {
             let state = app_handle.state::<BackendState>();
             let child_opt = state.child.lock().ok().and_then(|mut g| g.take());
             if let Some(child) = child_opt {
+                #[cfg(target_os = "windows")]
+                kill_process_tree(child.pid());
                 let _ = child.kill();
             }
         }
