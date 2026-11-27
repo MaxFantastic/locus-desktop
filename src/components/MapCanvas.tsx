@@ -31,22 +31,28 @@ interface MapCanvasProps {
   onCopyWGS84: (wgs84: LatLon) => void;
 }
 
-const LAYER_CONFIG: Record<MapLayerId, { url: string; subdomains?: string[]; usesGCJ: boolean; attribution: string }> = {
+const LAYER_CONFIG: Record<
+  MapLayerId,
+  { url: string; subdomains?: string[]; usesGCJ: boolean; maxNativeZoom: number; attribution: string }
+> = {
   amap_standard: {
     url: "https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
     subdomains: ["1", "2", "3", "4"],
     usesGCJ: true,
+    maxNativeZoom: 18,
     attribution: "© 高德地图",
   },
   amap_satellite: {
     url: "https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}",
     subdomains: ["1", "2", "3", "4"],
     usesGCJ: true,
+    maxNativeZoom: 18,
     attribution: "© 高德卫星",
   },
   osm_standard: {
     url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     usesGCJ: false,
+    maxNativeZoom: 19,
     attribution: "© OpenStreetMap",
   },
 };
@@ -126,6 +132,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const map = L.map(containerRef.current, {
       center: initialDisplay,
       zoom: 15,
+      minZoom: 3,
+      maxZoom: 21,
       zoomControl: false,
       attributionControl: true,
     });
@@ -165,7 +173,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const cfg = LAYER_CONFIG[mapLayer];
     const layer = L.tileLayer(cfg.url, {
       subdomains: cfg.subdomains || ["a", "b", "c"],
-      maxZoom: 19,
+      minZoom: 3,
+      maxZoom: 21,
+      maxNativeZoom: cfg.maxNativeZoom,
+      keepBuffer: 4,
       attribution: cfg.attribution,
     });
     layer.addTo(map);
@@ -308,7 +319,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       map.setView(toDisplay(viewportAction.center), viewportAction.zoom ?? Math.max(map.getZoom(), 15), { animate: true });
     } else if (viewportAction.type === "fitRoute") {
       if (routeLineRef.current) {
-        map.fitBounds(routeLineRef.current.getBounds(), { padding: [70, 70], animate: true });
+        map.fitBounds(routeLineRef.current.getBounds(), { padding: [70, 70], maxZoom: 18, animate: true });
       } else if (activeSimulated || selectedPin) {
         const target = activeSimulated || selectedPin!;
         map.setView(toDisplay(target), Math.max(map.getZoom(), 15), { animate: true });
