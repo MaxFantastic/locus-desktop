@@ -44,7 +44,8 @@ export const TopDeviceBar: React.FC<TopDeviceBarProps> = ({
   const showTunnelPrompt =
     environment &&
     environment.platform === "Windows" &&
-    !environment.tunneldRunning;
+    !environment.tunneldRunning &&
+    (!environment.userspaceTunnelAvailable || devices.some((d) => d.connectionState === "available"));
 
   return (
     <div

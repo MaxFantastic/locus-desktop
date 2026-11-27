@@ -40,6 +40,7 @@ jobs:
           src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 remote --help
           src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 lockdown --help
           src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 mounter --help
+          src-tauri/binaries/locus-backend-x86_64-pc-windows-msvc.exe --pm3 developer dvt simulate-location --help
 
       - name: Install frontend dependencies & run tests
         run: |

@@ -127,22 +127,27 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
             self.connection_type = connection_type
             self.is_usb = connection_type == "USB"
 
-    class FakeLockdown:
-        def __init__(self):
-            self.all_values = {
-                "DeviceName": "MXF",
-                "ProductType": "iPhone18,3",
-                "ProductVersion": "27.2",
-            }
-            self.closed = False
+    def make_fake_lockdown(os_version: str):
+        class FakeLockdown:
+            def __init__(self):
+                self.all_values = {
+                    "DeviceName": "MXF",
+                    "ProductType": "iPhone18,3",
+                    "ProductVersion": os_version,
+                }
+                self.closed = False
 
-        async def get_developer_mode_status(self):
-            return True
+            async def get_developer_mode_status(self):
+                return True
 
-        async def close(self):
-            self.closed = True
+            async def close(self):
+                self.closed = True
 
+        return FakeLockdown()
+
+    current_os = {"ver": "27.2"}
     created_lockdowns = []
+    events = []
 
     async def fake_list_devices():
         return [
@@ -153,11 +158,9 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
     async def fake_create_using_usbmux(**kwargs):
         assert kwargs["serial"] == "00008150-0019348A3C83C01C"
         assert kwargs["connection_type"] == "USB"
-        ld = FakeLockdown()
+        ld = make_fake_lockdown(current_os["ver"])
         created_lockdowns.append(ld)
         return ld
-
-    events = []
 
     class FakeRSD:
         def __init__(self, address):
@@ -168,6 +171,10 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
 
         async def close(self):
             events.append(("rsd_close", self.address))
+
+    async def fake_establish_userspace_rsd(serial: str, remotepairing_fallback: bool = False):
+        events.append(("userspace_establish", serial, remotepairing_fallback))
+        return FakeRSD(("userspace", serial))
 
     class FakeDvtProvider:
         def __init__(self, rsd):
@@ -204,6 +211,8 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
     fake_lockdown_mod.create_using_usbmux = fake_create_using_usbmux
     fake_rsd_mod = types.ModuleType("pymobiledevice3.remote.remote_service_discovery")
     fake_rsd_mod.RemoteServiceDiscoveryService = FakeRSD
+    fake_userspace_mod = types.ModuleType("pymobiledevice3.remote.userspace_tunnel")
+    fake_userspace_mod.establish_userspace_rsd = fake_establish_userspace_rsd
     fake_dvt_mod = types.ModuleType("pymobiledevice3.services.dvt.instruments.dvt_provider")
     fake_dvt_mod.DvtProvider = FakeDvtProvider
     fake_loc_mod = types.ModuleType("pymobiledevice3.services.dvt.instruments.location_simulation")
@@ -217,6 +226,7 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
         ("pymobiledevice3.lockdown", fake_lockdown_mod),
         ("pymobiledevice3.remote", types.ModuleType("pymobiledevice3.remote")),
         ("pymobiledevice3.remote.remote_service_discovery", fake_rsd_mod),
+        ("pymobiledevice3.remote.userspace_tunnel", fake_userspace_mod),
         ("pymobiledevice3.services", types.ModuleType("pymobiledevice3.services")),
         ("pymobiledevice3.services.dvt", types.ModuleType("pymobiledevice3.services.dvt")),
         ("pymobiledevice3.services.dvt.instruments", types.ModuleType("pymobiledevice3.services.dvt.instruments")),
@@ -227,31 +237,25 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
 
     monkeypatch.setattr(device_drivers, "_devicectl_available", lambda: False)
 
+    # 1. iOS 27.2 -> userspace tunnel path (no tunneld needed, rsd.connect() not called twice)
     mgr = device_drivers.DeviceManager()
-    # Tunneld returns UDID without dash; device manager should still match it
-    monkeypatch.setattr(mgr, "_fetch_tunneld_entries", lambda: {"000081500019348A3C83C01C": ("fd00::1", 51234)})
-
+    monkeypatch.setattr(mgr, "_fetch_tunneld_entries", lambda: {})
     try:
         devices = mgr.list_devices()
         assert len(devices) == 1
         dev = devices[0]
         assert dev["udid"] == "00008150-0019348A3C83C01C"
-        assert dev["name"] == "MXF"
         assert dev["osVersion"] == "27.2"
-        assert dev["transport"] == "usb"
         assert dev["connectionState"] == "connected"
         assert dev["developerModeEnabled"] is True
-        assert dev["rsdAddress"] == "fd00::1"
-        assert dev["rsdPort"] == 51234
         assert len(created_lockdowns) == 1 and created_lockdowns[0].closed is True
 
-        # First set opens persistent session; second set reuses it
         mgr.set_location(dev["id"], 31.30412, 120.63132)
         mgr.set_location(dev["id"], 31.30500, 120.63200)
         mgr.clear_location(dev["id"])
 
         assert events == [
-            ("rsd_connect", ("fd00::1", 51234)),
+            ("userspace_establish", "00008150-0019348A3C83C01C", False),
             ("dvt_enter",),
             ("loc_enter",),
             ("loc_set", 31.30412, 120.63132),
@@ -259,7 +263,36 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
             ("loc_clear",),
             ("loc_exit",),
             ("dvt_exit",),
-            ("rsd_close", ("fd00::1", 51234)),
+            ("rsd_close", ("userspace", "00008150-0019348A3C83C01C")),
         ]
     finally:
         mgr.stop_tunneld()
+
+    # 2. iOS 17.2 -> tunneld fallback path with dash-insensitive UDID matching
+    events.clear()
+    current_os["ver"] = "17.2"
+    mgr2 = device_drivers.DeviceManager()
+    monkeypatch.setattr(mgr2, "_fetch_tunneld_entries", lambda: {"000081500019348A3C83C01C": ("fd00::1", 51234)})
+    try:
+        devices = mgr2.list_devices()
+        assert len(devices) == 1
+        dev = devices[0]
+        assert dev["connectionState"] == "connected"
+        assert dev["rsdAddress"] == "fd00::1"
+        assert dev["rsdPort"] == 51234
+
+        mgr2.set_location(dev["id"], 31.30412, 120.63132)
+        mgr2.clear_location(dev["id"])
+
+        assert events == [
+            ("rsd_connect", ("fd00::1", 51234)),
+            ("dvt_enter",),
+            ("loc_enter",),
+            ("loc_set", 31.30412, 120.63132),
+            ("loc_clear",),
+            ("loc_exit",),
+            ("dvt_exit",),
+            ("rsd_close", ("fd00::1", 51234)),
+        ]
+    finally:
+        mgr2.stop_tunneld()

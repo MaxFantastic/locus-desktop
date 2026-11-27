@@ -55,6 +55,7 @@ export interface EnvironmentStatus {
   platform: string;
   isAdmin: boolean;
   pymobiledevice3Available: boolean;
+  userspaceTunnelAvailable?: boolean;
   tunneldRunning: boolean;
   activeTunnelCount: number;
   devicectlAvailable: boolean;

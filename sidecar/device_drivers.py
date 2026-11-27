@@ -59,6 +59,14 @@ def _pymobiledevice3_available() -> bool:
         return False
 
 
+def _userspace_tunnel_available() -> bool:
+    try:
+        import pymobiledevice3.remote.userspace_tunnel  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def _devicectl_available() -> bool:
     return platform.system() == "Darwin" and shutil.which("xcrun") is not None
 
@@ -71,6 +79,31 @@ async def _maybe_await(value: Any) -> Any:
 
 def _normalize_udid(udid: str) -> str:
     return udid.replace("-", "").strip().lower()
+
+
+def _parse_ios_version(os_version: str) -> Tuple[int, int]:
+    cleaned = (os_version or "").strip()
+    if not cleaned or cleaned.endswith("+"):
+        head = cleaned.rstrip("+")
+        try:
+            return (int(head.split(".")[0]), 0)
+        except Exception:
+            return (17, 0)
+    parts = cleaned.split(".")
+    try:
+        major = int(parts[0])
+        minor = int(parts[1]) if len(parts) > 1 else 0
+        return (major, minor)
+    except Exception:
+        return (17, 0)
+
+
+def _supports_userspace_tunnel(dev: DeviceInfo) -> bool:
+    return (
+        _userspace_tunnel_available()
+        and dev.transport != "tunnel"
+        and _parse_ios_version(dev.osVersion) >= (17, 4)
+    )
 
 
 def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -134,7 +167,7 @@ class DeviceManager:
             self._loop_thread = thread
             return loop
 
-    def _run_async(self, coro: Coroutine[Any, Any, T], timeout: float = 20.0) -> T:
+    def _run_async(self, coro: Coroutine[Any, Any, T], timeout: float = 30.0) -> T:
         loop = self._ensure_loop()
         future = asyncio.run_coroutine_threadsafe(coro, loop)
         return future.result(timeout=timeout)
@@ -153,20 +186,22 @@ class DeviceManager:
     def get_environment_status(self) -> Dict[str, Any]:
         system = platform.system()
         pm3 = _pymobiledevice3_available()
+        userspace_ok = _userspace_tunnel_available()
         tunneld_ok, tunnel_count = self._probe_tunneld()
         admin = is_windows_admin()
         devicectl_ok = _devicectl_available()
 
         hints: List[str] = []
         if system == "Windows":
-            if not admin:
-                hints.append("Windows 上控制 iOS 17+ 需以「管理员身份运行」以建立 CoreDevice 虚拟隧道。")
             if not pm3:
                 hints.append("缺少 pymobiledevice3 依赖。")
-            if not tunneld_ok:
-                hints.append("隧道服务未运行，连接 iPhone 后可点击顶部「启动隧道」。")
+            if not userspace_ok:
+                if not admin:
+                    hints.append("Windows 上控制 iOS 17+ 需以「管理员身份运行」以建立 CoreDevice 虚拟隧道。")
+                if not tunneld_ok:
+                    hints.append("隧道服务未运行，连接 iPhone 后可点击顶部「启动隧道」。")
         elif system == "Darwin":
-            if not devicectl_ok and not tunneld_ok:
+            if not devicectl_ok and not tunneld_ok and not userspace_ok:
                 hints.append("请安装 Xcode 或启动 pymobiledevice3 隧道以控制真机。")
         if self._last_discovery_error:
             hints.append(f"设备检测异常：{self._last_discovery_error}")
@@ -175,6 +210,7 @@ class DeviceManager:
             "platform": system,
             "isAdmin": admin,
             "pymobiledevice3Available": pm3,
+            "userspaceTunnelAvailable": userspace_ok,
             "tunneldRunning": tunneld_ok,
             "activeTunnelCount": tunnel_count,
             "devicectlAvailable": devicectl_ok,
@@ -310,6 +346,7 @@ class DeviceManager:
 
     def list_devices(self) -> List[Dict[str, Any]]:
         devices_by_udid: Dict[str, DeviceInfo] = {}
+        userspace_ok = _userspace_tunnel_available()
 
         # 1. Active pymobiledevice3 RSD tunnels (iOS 17+ on Windows & macOS)
         tunnel_map = self._fetch_tunneld_entries()
@@ -340,10 +377,18 @@ class DeviceManager:
                     rsdPort=port,
                 )
             else:
-                # On Windows without tunneld yet for iOS 17+, still show device so user sees it & can start tunnel
-                ios_major = _parse_ios_major(usb_dev["osVersion"])
-                backend = "pymobiledevice3_rsd" if ios_major >= 17 else "pymobiledevice3_legacy"
-                state = "available" if ios_major >= 17 else "connected"
+                ios_ver = _parse_ios_version(usb_dev["osVersion"])
+                if ios_ver >= (17, 4) and userspace_ok:
+                    # iOS 17.4+ uses in-process pure-Python userspace tunnel directly over usbmuxd
+                    backend = "pymobiledevice3_rsd"
+                    state = "connected"
+                elif ios_ver[0] >= 17:
+                    # iOS 17.0-17.3 requires tunneld
+                    backend = "pymobiledevice3_rsd"
+                    state = "available"
+                else:
+                    backend = "pymobiledevice3_legacy"
+                    state = "connected"
                 devices_by_udid[udid] = DeviceInfo(
                     id=udid,
                     udid=udid,
@@ -553,16 +598,79 @@ class DeviceManager:
             )
         return out
 
-    async def _open_dvt_session_async(self, addr: str, port: int) -> Dict[str, Any]:
+    async def _connect_rsd_for_device_async(
+        self, dev: DeviceInfo, addr: Optional[str], port: Optional[int]
+    ) -> Tuple[Any, str]:
         from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+
+        has_tunneld = bool(addr and port)
+        prefer_userspace = _supports_userspace_tunnel(dev)
+
+        async def _connect_userspace() -> Tuple[Any, str]:
+            from pymobiledevice3.remote import userspace_tunnel
+
+            rsd = await userspace_tunnel.establish_userspace_rsd(
+                serial=dev.udid, remotepairing_fallback=False
+            )
+            return rsd, "userspace"
+
+        async def _connect_tunneld() -> Tuple[Any, str]:
+            assert addr is not None and port is not None
+            rsd = RemoteServiceDiscoveryService((addr, int(port)))
+            try:
+                await _maybe_await(rsd.connect())
+            except Exception:
+                if hasattr(rsd, "close"):
+                    try:
+                        await _maybe_await(rsd.close())
+                    except Exception:
+                        pass
+                raise
+            return rsd, "tunneld"
+
+        if prefer_userspace:
+            try:
+                return await _connect_userspace()
+            except Exception as userspace_exc:
+                if has_tunneld:
+                    logger.warning(
+                        "Userspace tunnel failed for %s (%s), falling back to tunneld",
+                        dev.udid,
+                        userspace_exc,
+                    )
+                    return await _connect_tunneld()
+                raise
+
+        if has_tunneld:
+            try:
+                return await _connect_tunneld()
+            except OSError as tunneld_exc:
+                if _userspace_tunnel_available() and dev.transport != "tunnel":
+                    logger.warning(
+                        "Tunneld socket failed for %s (%s), falling back to userspace tunnel",
+                        dev.udid,
+                        tunneld_exc,
+                    )
+                    return await _connect_userspace()
+                raise
+
+        if _userspace_tunnel_available() and dev.transport != "tunnel":
+            return await _connect_userspace()
+
+        raise DeviceControlError(
+            f"未检测到「{dev.name}」的 iOS 17+ 隧道。请点击顶部「启动隧道」（Windows 需以管理员权限运行软件）。"
+        )
+
+    async def _open_dvt_session_async(
+        self, dev: DeviceInfo, addr: Optional[str], port: Optional[int]
+    ) -> Dict[str, Any]:
         from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
-        rsd = RemoteServiceDiscoveryService((addr, int(port)))
+        rsd, mode = await self._connect_rsd_for_device_async(dev, addr, port)
         dvt: Any = None
         loc_sim: Any = None
         async_dvt = False
         try:
-            await _maybe_await(rsd.connect())
             try:
                 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 
@@ -583,8 +691,9 @@ class DeviceManager:
                 "dvt": dvt,
                 "loc_sim": loc_sim,
                 "async_dvt": async_dvt,
+                "mode": mode,
                 "addr": addr,
-                "port": int(port),
+                "port": int(port) if port is not None else None,
             }
         except Exception:
             await self._close_session_objects_async(
@@ -628,7 +737,7 @@ class DeviceManager:
             if hit:
                 addr, port = hit
                 dev.rsdAddress, dev.rsdPort = addr, port
-            else:
+            elif not _supports_userspace_tunnel(dev):
                 raise DeviceControlError(
                     f"未检测到「{dev.name}」的 iOS 17+ 隧道。请点击顶部「启动隧道」（Windows 需以管理员权限运行软件）。"
                 )
@@ -636,7 +745,10 @@ class DeviceManager:
         with self._lock:
             had_cached_session = dev.udid in self._dvt_sessions
             try:
-                self._run_async(self._pm3_rsd_set_location_async(dev, addr, int(port), lat, lon), timeout=20.0)
+                self._run_async(
+                    self._pm3_rsd_set_location_async(dev, addr, int(port) if port is not None else None, lat, lon),
+                    timeout=30.0,
+                )
                 return
             except Exception as first_exc:
                 self._close_dvt_session(dev.udid)
@@ -645,30 +757,36 @@ class DeviceManager:
                     hit = self._lookup_tunnel_for_udid(dev.udid)
                     if hit:
                         dev.rsdAddress, dev.rsdPort = hit
-                        try:
-                            self._run_async(
-                                self._pm3_rsd_set_location_async(dev, hit[0], int(hit[1]), lat, lon),
-                                timeout=20.0,
-                            )
-                            return
-                        except Exception as retry_exc:
-                            self._close_dvt_session(dev.udid)
-                            raise DeviceControlError(
-                                self._translate_pm3_error(str(retry_exc), dev.name)
-                            ) from retry_exc
+                        addr, port = hit
+                    try:
+                        self._run_async(
+                            self._pm3_rsd_set_location_async(
+                                dev, addr, int(port) if port is not None else None, lat, lon
+                            ),
+                            timeout=30.0,
+                        )
+                        return
+                    except Exception as retry_exc:
+                        self._close_dvt_session(dev.udid)
+                        raise DeviceControlError(
+                            self._translate_pm3_error(str(retry_exc), dev.name)
+                        ) from retry_exc
                 raise DeviceControlError(self._translate_pm3_error(str(first_exc), dev.name)) from first_exc
 
     async def _pm3_rsd_set_location_async(
-        self, dev: DeviceInfo, addr: str, port: int, lat: float, lon: float
+        self, dev: DeviceInfo, addr: Optional[str], port: Optional[int], lat: float, lon: float
     ) -> None:
         session = self._dvt_sessions.get(dev.udid)
-        if session is not None and (session.get("addr") != addr or session.get("port") != port):
-            self._dvt_sessions.pop(dev.udid, None)
-            await self._close_session_objects_async(session)
-            session = None
+        if session is not None:
+            is_userspace = session.get("mode") == "userspace"
+            same_tunnel = session.get("addr") == addr and session.get("port") == port
+            if not is_userspace and not same_tunnel:
+                self._dvt_sessions.pop(dev.udid, None)
+                await self._close_session_objects_async(session)
+                session = None
 
         if session is None:
-            session = await self._open_dvt_session_async(addr, port)
+            session = await self._open_dvt_session_async(dev, addr, port)
             self._dvt_sessions[dev.udid] = session
 
         await _maybe_await(session["loc_sim"].set(lat, lon))
@@ -676,7 +794,7 @@ class DeviceManager:
     def _pm3_rsd_clear_location(self, dev: DeviceInfo) -> None:
         with self._lock:
             try:
-                self._run_async(self._pm3_rsd_clear_location_async(dev), timeout=15.0)
+                self._run_async(self._pm3_rsd_clear_location_async(dev), timeout=20.0)
             except Exception:
                 pass
 
@@ -696,10 +814,12 @@ class DeviceManager:
             if hit:
                 addr, port = hit
 
-        if addr and port and _pymobiledevice3_available():
+        if _pymobiledevice3_available() and ((addr and port) or _supports_userspace_tunnel(dev)):
             temp_session = None
             try:
-                temp_session = await self._open_dvt_session_async(addr, int(port))
+                temp_session = await self._open_dvt_session_async(
+                    dev, addr, int(port) if port is not None else None
+                )
                 await _maybe_await(temp_session["loc_sim"].clear())
             except Exception:
                 pass
@@ -764,6 +884,8 @@ class DeviceManager:
     @staticmethod
     def _translate_pm3_error(raw: str, device_name: str) -> str:
         lower = raw.lower()
+        if "winerror 5" in lower or "10013" in lower or "拒绝访问" in raw or "access is denied" in lower:
+            return f"无法访问「{device_name}」虚拟隧道（被系统防火墙、VPN/代理 TUN 模式或安全软件拦截）。请关闭代理 TUN 模式或升级使用内置用户态隧道后重试。"
         if "developer" in lower or "invalidservice" in lower or "developerdiskimage" in lower:
             return f"无法连接到「{device_name}」定位服务，请开启 iPhone 开发者模式并确保开发者镜像已挂载。"
         if "pair" in lower or "trust" in lower or "passcode" in lower or "locked" in lower:
@@ -932,7 +1054,4 @@ class DeviceManager:
 
 
 def _parse_ios_major(os_version: str) -> int:
-    try:
-        return int(os_version.split(".")[0])
-    except Exception:
-        return 17
+    return _parse_ios_version(os_version)[0]
