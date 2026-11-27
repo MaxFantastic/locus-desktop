@@ -59,7 +59,7 @@ def main() -> None:
     built_bin = sidecar_dir / "dist" / f"{out_name}{ext}"
     target_bin = binaries_dir / f"{out_name}{ext}"
     shutil.copy2(built_bin, target_bin)
-    print(f"✅ Sidecar ready at {target_bin}")
+    print(f"[OK] Sidecar ready at {target_bin}")
 
 
 if __name__ == "__main__":

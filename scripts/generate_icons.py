@@ -84,7 +84,7 @@ def main() -> None:
     else:
         base_512.save(icons_dir / "icon.icns", format="ICNS")
 
-    print(f"✅ Icons generated in {icons_dir}")
+    print(f"[OK] Icons generated in {icons_dir}")
 
 
 if __name__ == "__main__":
