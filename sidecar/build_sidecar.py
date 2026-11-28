@@ -62,6 +62,8 @@ def main() -> None:
         "developer_disk_image",
         "--collect-all",
         "wsproto",
+        "--collect-all",
+        "zeroconf",
         "--hidden-import",
         "pymobiledevice3.__main__",
         "--hidden-import",

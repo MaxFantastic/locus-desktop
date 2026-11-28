@@ -172,7 +172,9 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
         async def close(self):
             events.append(("rsd_close", self.address))
 
-    async def fake_establish_userspace_rsd(serial: str, remotepairing_fallback: bool = False):
+    async def fake_establish_userspace_rsd(
+        serial: str, remotepairing_fallback: bool = False, remotepairing: bool = False
+    ):
         events.append(("userspace_establish", serial, remotepairing_fallback))
         return FakeRSD(("userspace", serial))
 
@@ -341,5 +343,251 @@ def test_ddi_auto_mount_retry_on_invalid_service(monkeypatch):
             ("auto_mount", "00008150-0019348A3C83C01C"),
             ("set_attempt", 2, 31.30412, 120.63132),
         ]
+    finally:
+        mgr.stop_tunneld()
+
+
+def test_search_places_multi_source_and_dedup(monkeypatch):
+    class FakeResponse:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, **kwargs):
+            if "restapi.amap.com" in url:
+                return FakeResponse(
+                    {
+                        "status": "1",
+                        "pois": [
+                            {
+                                "name": "苏州大学东校区",
+                                "pname": "江苏省",
+                                "cityname": "苏州市",
+                                "adname": "姑苏区",
+                                "location": "120.648369,31.304272",
+                            }
+                        ],
+                    }
+                )
+            if "geocode.arcgis.com" in url:
+                return FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "score": 95,
+                                "address": "苏州大学东校区",
+                                "attributes": {"PlaceName": "苏州大学东校区", "Place_addr": "苏州市干将东路"},
+                                "location": {"x": 120.644160, "y": 31.306416},
+                            },
+                            {
+                                "score": 90,
+                                "address": "平江路",
+                                "attributes": {"PlaceName": "平江路", "Place_addr": "苏州市姑苏区"},
+                                "location": {"x": 120.630000, "y": 31.315000},
+                            },
+                        ]
+                    }
+                )
+            return FakeResponse(
+                [
+                    {
+                        "name": "平江路",
+                        "display_name": "平江路, 姑苏区, 苏州市",
+                        "lat": "31.315100",
+                        "lon": "120.630100",
+                    }
+                ]
+            )
+
+    monkeypatch.setattr(locus_backend.httpx, "AsyncClient", FakeAsyncClient)
+    client = TestClient(locus_backend.app)
+
+    resp = client.get("/api/search", params={"q": "苏州大学", "chinaAutoCorrect": "true", "amapKey": "test-key"})
+    assert resp.status_code == 200
+    results = resp.json()["results"]
+    # AMap result should be converted from GCJ-02 to WGS-84, and duplicate ArcGIS/OSM entries within 60m deduped
+    assert len(results) == 2
+    assert results[0]["source"] == "amap"
+    assert abs(results[0]["latitude"] - 31.306416) < 0.001
+    assert results[1]["source"] == "arcgis"
+
+
+def test_wireless_remotepairing_discovery_and_userspace_tunnel(monkeypatch):
+    import types
+    import device_drivers
+
+    events = []
+
+    class FakeRSD:
+        def __init__(self, udid: str):
+            self.udid = udid
+
+        async def close(self):
+            events.append(("rsd_close", self.udid))
+
+    class FakeUserspaceRsdTunnel:
+        def __init__(self, serial=None, autopair=True, remotepairing_fallback=True, remotepairing=False):
+            self.serial = serial
+            self.remotepairing = remotepairing
+            events.append(("tunnel_init", serial, remotepairing))
+
+        async def aopen(self):
+            events.append(("tunnel_aopen", self.serial, self.remotepairing))
+            return FakeRSD(self.serial)
+
+        async def aclose(self):
+            events.append(("tunnel_aclose", self.serial, self.remotepairing))
+
+    class FakeDvtProvider:
+        def __init__(self, rsd):
+            self.rsd = rsd
+
+        async def __aenter__(self):
+            events.append(("dvt_enter",))
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("dvt_exit",))
+
+    class FakeLocationSimulation:
+        def __init__(self, dvt):
+            self.dvt = dvt
+
+        async def __aenter__(self):
+            events.append(("loc_enter",))
+            return self
+
+        async def __aexit__(self, *args):
+            events.append(("loc_exit",))
+
+        async def set(self, lat: float, lon: float):
+            events.append(("loc_set", lat, lon))
+
+        async def clear(self):
+            events.append(("loc_clear",))
+
+    class FakeLockdown:
+        async def set_enable_wifi_connections(self, val: bool):
+            events.append(("wifi_enable", val))
+
+        async def close(self):
+            events.append(("lockdown_close",))
+
+    class FakeRemotePairingCompletedError(Exception):
+        pass
+
+    class FakeRemotePairingLockdownService:
+        @classmethod
+        async def create(cls, lockdown):
+            return cls()
+
+        async def connect(self, autopair: bool = False):
+            events.append(("rp_connect", autopair))
+            raise FakeRemotePairingCompletedError("paired")
+
+        async def close(self):
+            events.append(("rp_close",))
+
+    class FakeRemoteSvc:
+        remote_identifier = "WIFI-UDID-0001"
+
+        async def close(self):
+            events.append(("browse_svc_close",))
+
+    async def fake_list_mux():
+        return []
+
+    async def fake_create_mux(**kwargs):
+        return FakeLockdown()
+
+    async def fake_get_rp_services(**kwargs):
+        return [FakeRemoteSvc()]
+
+    fake_pm3 = types.ModuleType("pymobiledevice3")
+    fake_usbmux = types.ModuleType("pymobiledevice3.usbmux")
+    fake_usbmux.list_devices = fake_list_mux
+    fake_lockdown = types.ModuleType("pymobiledevice3.lockdown")
+    fake_lockdown.create_using_usbmux = fake_create_mux
+    fake_exceptions = types.ModuleType("pymobiledevice3.exceptions")
+    fake_exceptions.RemotePairingCompletedError = FakeRemotePairingCompletedError
+    fake_exceptions.AlreadyMountedError = type("AlreadyMountedError", (Exception,), {})
+    fake_rsd_mod = types.ModuleType("pymobiledevice3.remote.remote_service_discovery")
+    fake_rsd_mod.RemoteServiceDiscoveryService = FakeRSD
+    fake_userspace = types.ModuleType("pymobiledevice3.remote.userspace_tunnel")
+    fake_userspace.UserspaceRsdTunnel = FakeUserspaceRsdTunnel
+    fake_tunnel_svc = types.ModuleType("pymobiledevice3.remote.tunnel_service")
+    fake_tunnel_svc.RemotePairingLockdownService = FakeRemotePairingLockdownService
+    fake_tunnel_svc.get_remote_pairing_tunnel_services = fake_get_rp_services
+    fake_tunnel_svc.PEER_ALT_IRK_KEY = "altIRK"
+    fake_dvt_mod = types.ModuleType("pymobiledevice3.services.dvt.instruments.dvt_provider")
+    fake_dvt_mod.DvtProvider = FakeDvtProvider
+    fake_loc_mod = types.ModuleType("pymobiledevice3.services.dvt.instruments.location_simulation")
+    fake_loc_mod.LocationSimulation = FakeLocationSimulation
+
+    for name, mod in [
+        ("pymobiledevice3", fake_pm3),
+        ("pymobiledevice3.usbmux", fake_usbmux),
+        ("pymobiledevice3.lockdown", fake_lockdown),
+        ("pymobiledevice3.exceptions", fake_exceptions),
+        ("pymobiledevice3.remote", types.ModuleType("pymobiledevice3.remote")),
+        ("pymobiledevice3.remote.remote_service_discovery", fake_rsd_mod),
+        ("pymobiledevice3.remote.userspace_tunnel", fake_userspace),
+        ("pymobiledevice3.remote.tunnel_service", fake_tunnel_svc),
+        ("pymobiledevice3.services", types.ModuleType("pymobiledevice3.services")),
+        ("pymobiledevice3.services.dvt", types.ModuleType("pymobiledevice3.services.dvt")),
+        ("pymobiledevice3.services.dvt.instruments", types.ModuleType("pymobiledevice3.services.dvt.instruments")),
+        ("pymobiledevice3.services.dvt.instruments.dvt_provider", fake_dvt_mod),
+        ("pymobiledevice3.services.dvt.instruments.location_simulation", fake_loc_mod),
+    ]:
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    monkeypatch.setattr(device_drivers, "_devicectl_available", lambda: False)
+
+    mgr = device_drivers.DeviceManager()
+    monkeypatch.setattr(mgr, "_fetch_tunneld_entries", lambda: {})
+    monkeypatch.setattr(
+        mgr,
+        "list_wireless_paired_records",
+        lambda: [{"identifier": "WIFI-UDID-0001", "name": "MXF-WiFi", "model": "iPhone18,3", "hasAltIrk": True}],
+    )
+
+    try:
+        # 1. USB wireless bootstrap
+        boot = mgr.bootstrap_wireless_usb("00008150-USB")
+        assert boot["ok"] is True
+        assert ("wifi_enable", True) in events
+        assert ("rp_connect", True) in events
+
+        # 2. Wireless RemotePairing discovery + location simulation over remotepairing=True
+        events.clear()
+        devices = mgr.list_devices(force_wireless=True)
+        assert len(devices) == 1
+        dev = devices[0]
+        assert dev["transport"] == "wifi"
+        assert dev["backend"] == "pymobiledevice3_remotepairing"
+        assert dev["connectionState"] == "connected"
+        assert dev["name"] == "MXF-WiFi"
+
+        mgr.set_location(dev["id"], 31.30412, 120.63132)
+        mgr.clear_location(dev["id"])
+
+        assert ("tunnel_init", "WIFI-UDID-0001", True) in events
+        assert ("tunnel_aopen", "WIFI-UDID-0001", True) in events
+        assert ("loc_set", 31.30412, 120.63132) in events
+        assert ("loc_clear",) in events
+        assert ("tunnel_aclose", "WIFI-UDID-0001", True) in events
     finally:
         mgr.stop_tunneld()

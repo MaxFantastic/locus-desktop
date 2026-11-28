@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
+import re
 import socket
 import sys
 from contextlib import asynccontextmanager
@@ -14,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from device_drivers import DeviceControlError, DeviceManager
-from geo_math import LatLon, convert_coordinate, gcj02_to_wgs84, wgs84_to_gcj02
+from geo_math import LatLon, convert_coordinate, gcj02_to_wgs84, haversine_distance, wgs84_to_gcj02
 from gpx_codec import GPXCodecError, export_gpx, import_gpx, import_routes_json
 from route_store import RouteStore
 
@@ -67,6 +69,10 @@ class RoutingSnapRequest(BaseModel):
     chinaAutoCorrect: bool = True
 
 
+class WirelessPairHostRequest(BaseModel):
+    hostName: Optional[str] = None
+
+
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
     return {
@@ -77,11 +83,51 @@ def health() -> Dict[str, Any]:
 
 
 @app.get("/api/devices")
-def list_devices() -> Dict[str, Any]:
+def list_devices(force_wireless: bool = False) -> Dict[str, Any]:
     return {
-        "devices": device_manager.list_devices(),
+        "devices": device_manager.list_devices(force_wireless=force_wireless),
         "environment": device_manager.get_environment_status(),
     }
+
+
+@app.get("/api/wireless/status")
+def wireless_status() -> Dict[str, Any]:
+    return device_manager.get_wireless_status()
+
+
+@app.post("/api/wireless/bootstrap-usb/{device_id}")
+def wireless_bootstrap_usb(device_id: str) -> Dict[str, Any]:
+    try:
+        return device_manager.bootstrap_wireless_usb(device_id)
+    except DeviceControlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/wireless/pair-host/start")
+def wireless_pair_host_start(req: Optional[WirelessPairHostRequest] = None) -> Dict[str, Any]:
+    try:
+        return device_manager.start_wireless_pair_host(req.hostName if req else None)
+    except DeviceControlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/wireless/pair-host/cancel")
+def wireless_pair_host_cancel() -> Dict[str, Any]:
+    return device_manager.cancel_wireless_pair_host()
+
+
+@app.post("/api/wireless/scan")
+def wireless_scan() -> Dict[str, Any]:
+    return {
+        "devices": device_manager.list_devices(force_wireless=True),
+        "environment": device_manager.get_environment_status(),
+        "wireless": device_manager.get_wireless_status(),
+    }
+
+
+@app.delete("/api/wireless/records/{identifier}")
+def wireless_delete_record(identifier: str) -> Dict[str, Any]:
+    return device_manager.delete_wireless_record(identifier)
 
 
 @app.post("/api/tunnel/start")
@@ -224,35 +270,161 @@ async def snap_route(req: RoutingSnapRequest) -> Dict[str, Any]:
     return {"path": pts, "snapped": False}
 
 
+def _normalize_place_title(title: str) -> str:
+    return re.sub(r"[\s·•\-_,，.。()（）\[\]【】]+", "", title.strip().lower())
+
+
+async def _search_amap(
+    client: httpx.AsyncClient, query: str, amap_key: str, china_auto_correct: bool
+) -> List[Dict[str, Any]]:
+    url = "https://restapi.amap.com/v3/place/text"
+    params = {
+        "keywords": query,
+        "key": amap_key,
+        "offset": 8,
+        "page": 1,
+        "extensions": "base",
+    }
+    resp = await client.get(url, params=params)
+    if resp.status_code != 200:
+        return []
+    data = resp.json()
+    if str(data.get("status")) != "1":
+        return []
+    out: List[Dict[str, Any]] = []
+    for poi in data.get("pois") or []:
+        loc = str(poi.get("location") or "")
+        if "," not in loc:
+            continue
+        lon_s, lat_s = loc.split(",", 1)
+        try:
+            lon_f = float(lon_s)
+            lat_f = float(lat_s)
+        except ValueError:
+            continue
+        if china_auto_correct:
+            wgs = gcj02_to_wgs84(lat_f, lon_f)
+            lat_f, lon_f = wgs.latitude, wgs.longitude
+        parts = [p for p in [poi.get("pname"), poi.get("cityname"), poi.get("adname"), poi.get("address")] if isinstance(p, str) and p]
+        out.append(
+            {
+                "title": str(poi.get("name") or query),
+                "subtitle": " · ".join(parts) or str(poi.get("type") or "高德地点"),
+                "latitude": lat_f,
+                "longitude": lon_f,
+                "source": "amap",
+            }
+        )
+    return out
+
+
+async def _search_arcgis(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
+    url = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates"
+    params = {
+        "SingleLine": query,
+        "f": "json",
+        "maxLocations": 6,
+        "langCode": "ZH",
+        "outSR": 4326,
+        "outFields": "PlaceName,Place_addr,Type",
+    }
+    resp = await client.get(url, params=params)
+    if resp.status_code != 200:
+        return []
+    cands = resp.json().get("candidates") or []
+    high_conf = [c for c in cands if float(c.get("score") or 0) >= 70]
+    chosen = high_conf or cands
+    out: List[Dict[str, Any]] = []
+    for c in chosen:
+        loc = c.get("location") or {}
+        if "x" not in loc or "y" not in loc:
+            continue
+        attrs = c.get("attributes") or {}
+        title = str(attrs.get("PlaceName") or c.get("address") or "").strip()
+        if not title:
+            continue
+        subtitle = str(attrs.get("Place_addr") or c.get("address") or title).strip()
+        out.append(
+            {
+                "title": title,
+                "subtitle": subtitle,
+                "latitude": float(loc["y"]),
+                "longitude": float(loc["x"]),
+                "source": "arcgis",
+            }
+        )
+    return out
+
+
+async def _search_nominatim(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
+    url = "https://nominatim.openstreetmap.org/search"
+    params = {"q": query, "format": "jsonv2", "limit": 6, "accept-language": "zh-CN,en"}
+    headers = {"User-Agent": "LocusDesktop/1.0 (https://github.com/JYSci-Tech/locus-desktop)"}
+    resp = await client.get(url, params=params, headers=headers)
+    if resp.status_code != 200:
+        return []
+    items = resp.json()
+    out: List[Dict[str, Any]] = []
+    for item in items:
+        out.append(
+            {
+                "title": item.get("name") or item.get("display_name", "").split(",")[0],
+                "subtitle": item.get("display_name", ""),
+                "latitude": float(item["lat"]),
+                "longitude": float(item["lon"]),
+                "source": "osm",
+            }
+        )
+    return out
+
+
+def _dedupe_search_results(candidates: List[Dict[str, Any]], limit: int = 8) -> List[Dict[str, Any]]:
+    kept: List[Dict[str, Any]] = []
+    for item in candidates:
+        coord = LatLon(float(item["latitude"]), float(item["longitude"]))
+        norm_title = _normalize_place_title(str(item.get("title") or ""))
+        duplicate = False
+        for existing in kept:
+            ex_coord = LatLon(float(existing["latitude"]), float(existing["longitude"]))
+            dist = haversine_distance(coord, ex_coord)
+            if dist <= 60.0:
+                duplicate = True
+                break
+            if dist <= 200.0 and norm_title and norm_title == _normalize_place_title(str(existing.get("title") or "")):
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(item)
+            if len(kept) >= limit:
+                break
+    return kept
+
+
 @app.get("/api/search")
-async def search_places(q: str, chinaAutoCorrect: bool = True) -> Dict[str, Any]:
+async def search_places(
+    q: str, chinaAutoCorrect: bool = True, amapKey: Optional[str] = None
+) -> Dict[str, Any]:
     query = q.strip()
     if not query:
         return {"results": []}
 
-    url = "https://nominatim.openstreetmap.org/search"
-    params = {"q": query, "format": "jsonv2", "limit": 6, "accept-language": "zh-CN,en"}
-    headers = {"User-Agent": "LocusDesktop/1.0 (https://github.com/locus-gps)"}
-
+    key = (amapKey or "").strip()
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(url, params=params, headers=headers)
-            if resp.status_code == 200:
-                items = resp.json()
-                results = []
-                for item in items:
-                    results.append(
-                        {
-                            "title": item.get("name") or item.get("display_name", "").split(",")[0],
-                            "subtitle": item.get("display_name", ""),
-                            "latitude": float(item["lat"]),
-                            "longitude": float(item["lon"]),
-                        }
-                    )
-                return {"results": results}
+            tasks = []
+            if key:
+                tasks.append(_search_amap(client, query, key, chinaAutoCorrect))
+            tasks.append(_search_arcgis(client, query))
+            tasks.append(_search_nominatim(client, query))
+            batches = await asyncio.gather(*tasks, return_exceptions=True)
+
+        merged: List[Dict[str, Any]] = []
+        for batch in batches:
+            if isinstance(batch, list):
+                merged.extend(batch)
+        return {"results": _dedupe_search_results(merged, limit=8)}
     except Exception:
-        pass
-    return {"results": []}
+        return {"results": []}
 
 
 def _bind_port(preferred: int) -> int:

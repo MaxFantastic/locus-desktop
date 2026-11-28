@@ -13,6 +13,7 @@ interface TopDeviceBarProps {
   isSimulating: boolean;
   activeSimulated: LatLon | null;
   onClearLocation: () => void;
+  onOpenWireless: () => void;
   onOpenGuide: () => void;
 }
 
@@ -27,6 +28,7 @@ export const TopDeviceBar: React.FC<TopDeviceBarProps> = ({
   isSimulating,
   activeSimulated,
   onClearLocation,
+  onOpenWireless,
   onOpenGuide,
 }) => {
   const selected = devices.find((d) => d.id === selectedDeviceId);
@@ -100,8 +102,18 @@ export const TopDeviceBar: React.FC<TopDeviceBarProps> = ({
         </select>
       </div>
 
-      <button className="btn btn-subtle" style={{ borderRadius: "50%", width: 28, height: 28, padding: 0 }} onClick={onRefresh} title="刷新设备列表">
+      <button className="btn btn-subtle" style={{ borderRadius: "50%", width: 28, height: 28, padding: 0 }} onClick={onRefresh} title="刷新设备列表（含无线扫描）">
         <RefreshCw size={13} className={isRefreshing ? "spin" : ""} />
+      </button>
+
+      <button
+        className="btn btn-subtle"
+        style={{ borderRadius: 999, padding: "4px 9px", fontSize: 11.5 }}
+        onClick={onOpenWireless}
+        title="配置或配对 Wi-Fi 无线连接"
+      >
+        <Wifi size={12} />
+        无线
       </button>
 
       {showTunnelPrompt && (

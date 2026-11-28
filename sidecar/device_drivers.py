@@ -144,6 +144,17 @@ class DeviceManager:
         self._tunneld_proc: Optional[subprocess.Popen[bytes]] = None
         self._tunneld_stderr_lines: Deque[str] = deque(maxlen=40)
         self._last_discovery_error: Optional[str] = None
+        self._active_userspace_tunnel: Any = None
+        self._wireless_cache_ts: float = 0.0
+        self._wireless_cache_devices: List[Dict[str, Any]] = []
+        self._pair_host_task: Optional[Any] = None
+        self._pair_host_state: Dict[str, Any] = {
+            "status": "idle",
+            "hostName": platform.node() or "Locus-PC",
+            "pin": None,
+            "pairedDevice": None,
+            "error": None,
+        }
         # Persistent pymobiledevice3 DVT LocationSimulation sessions keyed by device UDID
         self._dvt_sessions: Dict[str, Dict[str, Any]] = {}
         self._cached_devices: Dict[str, DeviceInfo] = {}
@@ -312,11 +323,239 @@ class DeviceManager:
 
     def stop_tunneld(self) -> None:
         with self._lock:
+            if self._pair_host_task is not None and not self._pair_host_task.done():
+                self._pair_host_task.cancel()
+            self._pair_host_task = None
             self._close_all_dvt_sessions()
             if self._tunneld_proc and self._tunneld_proc.poll() is None:
                 _terminate_process_tree(self._tunneld_proc)
             self._tunneld_proc = None
         self._shutdown_loop()
+
+    # ------------------------------------------------------------------
+    # Wireless RemotePairing & Bonjour Discovery
+    # ------------------------------------------------------------------
+    def list_wireless_paired_records(self) -> List[Dict[str, Any]]:
+        if not _pymobiledevice3_available():
+            return []
+        try:
+            from pymobiledevice3.common import get_home_folder
+            from pymobiledevice3.pair_records import (
+                get_local_pairing_record,
+                get_remote_pairing_record_filename,
+                iter_remote_paired_identifiers,
+            )
+            from pymobiledevice3.remote import tunnel_service
+
+            home = get_home_folder()
+            alt_irk_key = getattr(tunnel_service, "PEER_ALT_IRK_KEY", "altIRK")
+            records: List[Dict[str, Any]] = []
+            for ident in sorted(set(iter_remote_paired_identifiers())):
+                rec = get_local_pairing_record(get_remote_pairing_record_filename(ident), home)
+                if not isinstance(rec, dict):
+                    continue
+                peer_info = rec.get("peerDeviceInfo") if isinstance(rec.get("peerDeviceInfo"), dict) else {}
+                name = peer_info.get("name") or rec.get("name") or None
+                model = peer_info.get("model") or rec.get("model") or None
+                records.append(
+                    {
+                        "identifier": str(ident),
+                        "name": str(name) if name else None,
+                        "model": str(model) if model else None,
+                        "hasAltIrk": alt_irk_key in rec,
+                    }
+                )
+            return records
+        except Exception as exc:
+            logger.debug("Failed to list wireless pairing records: %s", exc)
+            return []
+
+    def delete_wireless_record(self, identifier: str) -> Dict[str, Any]:
+        safe_id = os.path.basename(identifier.strip())
+        if not safe_id:
+            return self.get_wireless_status()
+        try:
+            from pymobiledevice3.common import get_home_folder
+            from pymobiledevice3.pair_records import get_remote_pairing_record_filename
+
+            path = get_home_folder() / get_remote_pairing_record_filename(safe_id)
+            if path.exists():
+                path.unlink()
+        except Exception as exc:
+            logger.warning("Failed to delete wireless record %s: %s", safe_id, exc)
+        self._wireless_cache_ts = 0.0
+        self._wireless_cache_devices = []
+        return self.get_wireless_status()
+
+    def get_wireless_status(self) -> Dict[str, Any]:
+        return {
+            "pairedRecords": self.list_wireless_paired_records(),
+            "pairHost": dict(self._pair_host_state),
+            "userspaceTunnelAvailable": _userspace_tunnel_available(),
+        }
+
+    def bootstrap_wireless_usb(self, device_id: str) -> Dict[str, Any]:
+        if not _pymobiledevice3_available():
+            raise DeviceControlError("缺少 pymobiledevice3 组件。")
+        dev = self._resolve_device(device_id)
+        udid = dev.udid if dev else device_id
+        try:
+            self._run_async(self._bootstrap_wireless_usb_async(udid), timeout=30.0)
+            self._wireless_cache_ts = 0.0
+            return {
+                "ok": True,
+                "udid": udid,
+                "message": "无线配对已完成！现在可以拔掉数据线，确保手机和电脑在同一 Wi-Fi 后刷新设备列表。",
+            }
+        except DeviceControlError:
+            raise
+        except Exception as exc:
+            raise DeviceControlError(self._translate_pm3_error(str(exc), dev.name if dev else udid)) from exc
+
+    async def _bootstrap_wireless_usb_async(self, udid: str) -> None:
+        from pymobiledevice3.exceptions import RemotePairingCompletedError
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.remote.tunnel_service import RemotePairingLockdownService
+
+        lockdown = await _maybe_await(create_using_usbmux(serial=udid, connection_type="USB"))
+        try:
+            if hasattr(lockdown, "set_enable_wifi_connections"):
+                try:
+                    await _maybe_await(lockdown.set_enable_wifi_connections(True))
+                except Exception as wifi_exc:
+                    logger.warning("set_enable_wifi_connections failed for %s: %s", udid, wifi_exc)
+
+            rp_service = await RemotePairingLockdownService.create(lockdown)
+            try:
+                try:
+                    await rp_service.connect(autopair=True)
+                except RemotePairingCompletedError:
+                    # Device closes the channel as soon as RemotePairing pair-setup succeeds
+                    pass
+            finally:
+                if hasattr(rp_service, "close"):
+                    try:
+                        await _maybe_await(rp_service.close())
+                    except Exception:
+                        pass
+        finally:
+            if hasattr(lockdown, "close"):
+                try:
+                    await _maybe_await(lockdown.close())
+                except Exception:
+                    pass
+
+    def start_wireless_pair_host(self, host_name: Optional[str] = None) -> Dict[str, Any]:
+        if not _pymobiledevice3_available():
+            raise DeviceControlError("缺少 pymobiledevice3 组件。")
+        name = (host_name or platform.node() or "Locus-PC").strip() or "Locus-PC"
+        with self._lock:
+            if self._pair_host_task is not None and not self._pair_host_task.done():
+                self._pair_host_task.cancel()
+            self._pair_host_state = {
+                "status": "advertising",
+                "hostName": name,
+                "pin": None,
+                "pairedDevice": None,
+                "error": None,
+            }
+            loop = self._ensure_loop()
+            self._pair_host_task = asyncio.run_coroutine_threadsafe(self._run_pair_host_async(name), loop)
+        return self.get_wireless_status()
+
+    def cancel_wireless_pair_host(self) -> Dict[str, Any]:
+        with self._lock:
+            if self._pair_host_task is not None and not self._pair_host_task.done():
+                self._pair_host_task.cancel()
+            self._pair_host_task = None
+            self._pair_host_state = {
+                "status": "idle",
+                "hostName": self._pair_host_state.get("hostName") or platform.node() or "Locus-PC",
+                "pin": None,
+                "pairedDevice": None,
+                "error": None,
+            }
+        return self.get_wireless_status()
+
+    async def _run_pair_host_async(self, host_name: str) -> None:
+        from pymobiledevice3.remote.tunnel_service import PairableHostInfo, serve_pairable_host
+
+        def _on_pin(pin: str) -> None:
+            self._pair_host_state["pin"] = str(pin)
+            self._pair_host_state["status"] = "pin_ready"
+
+        try:
+            host_info = PairableHostInfo(name=host_name, model="Mac17,7")
+            result = await serve_pairable_host(host_info, pin_callback=_on_pin, timeout=180.0)
+            peer = getattr(result, "peer_device", None)
+            self._pair_host_state["pairedDevice"] = {
+                "name": getattr(peer, "name", "iPhone"),
+                "model": getattr(peer, "model", "iPhone"),
+                "udid": getattr(peer, "udid", ""),
+            }
+            self._pair_host_state["status"] = "paired"
+            self._wireless_cache_ts = 0.0
+        except asyncio.CancelledError:
+            if self._pair_host_state.get("status") in ("advertising", "pin_ready"):
+                self._pair_host_state["status"] = "cancelled"
+        except asyncio.TimeoutError:
+            self._pair_host_state["status"] = "error"
+            self._pair_host_state["error"] = "等待超时（180秒内未收到手机配对请求），请确保手机已打开「设置 → 开发者 → 已配对的 Mac」并处于同一 Wi-Fi。"
+        except Exception as exc:
+            self._pair_host_state["status"] = "error"
+            self._pair_host_state["error"] = str(exc) or "无线配对广播启动失败"
+
+    def _list_remotepairing_devices(self, force: bool = False) -> List[Dict[str, Any]]:
+        records = self.list_wireless_paired_records()
+        valid_records = [r for r in records if r.get("hasAltIrk")]
+        if not valid_records:
+            self._wireless_cache_devices = []
+            self._wireless_cache_ts = 0.0
+            return []
+        now = time.monotonic()
+        if not force and (now - self._wireless_cache_ts) < 8.0:
+            return list(self._wireless_cache_devices)
+        try:
+            found = self._run_async(self._discover_remotepairing_async(valid_records), timeout=6.0)
+            self._wireless_cache_devices = found
+            self._wireless_cache_ts = time.monotonic()
+            return list(found)
+        except Exception as exc:
+            logger.debug("RemotePairing Bonjour browse failed: %s", exc)
+            return list(self._wireless_cache_devices)
+
+    async def _discover_remotepairing_async(self, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        from pymobiledevice3.remote.tunnel_service import get_remote_pairing_tunnel_services
+
+        by_norm = {_normalize_udid(r["identifier"]): r for r in records}
+        services = await get_remote_pairing_tunnel_services(bonjour_timeout=1.5, first_address_only=True)
+        out: List[Dict[str, Any]] = []
+        seen_norms = set()
+        for svc in services or []:
+            try:
+                ident = str(getattr(svc, "remote_identifier", "") or "")
+                norm = _normalize_udid(ident)
+                if not ident or norm in seen_norms:
+                    continue
+                seen_norms.add(norm)
+                rec = by_norm.get(norm) or {}
+                out.append(
+                    {
+                        "udid": ident,
+                        "name": rec.get("name") or f"iPhone ({ident[:8]})",
+                        "model": rec.get("model") or "iPhone (Wi-Fi)",
+                        "osVersion": "17.4+",
+                        "transport": "wifi",
+                        "developerModeEnabled": True,
+                    }
+                )
+            finally:
+                if hasattr(svc, "close"):
+                    try:
+                        await _maybe_await(svc.close())
+                    except Exception:
+                        pass
+        return out
 
     def auto_mount_ddi(self, udid: str) -> Dict[str, Any]:
         if not _pymobiledevice3_available():
@@ -344,9 +583,14 @@ class DeviceManager:
             if hasattr(lockdown, "close"):
                 await _maybe_await(lockdown.close())
 
-    def list_devices(self) -> List[Dict[str, Any]]:
+    def list_devices(self, force_wireless: bool = False) -> List[Dict[str, Any]]:
         devices_by_udid: Dict[str, DeviceInfo] = {}
         userspace_ok = _userspace_tunnel_available()
+        rp_records_by_norm = {
+            _normalize_udid(r["identifier"]): r
+            for r in self.list_wireless_paired_records()
+            if r.get("hasAltIrk")
+        }
 
         # 1. Active pymobiledevice3 RSD tunnels (iOS 17+ on Windows & macOS)
         tunnel_map = self._fetch_tunneld_entries()
@@ -378,7 +622,10 @@ class DeviceManager:
                 )
             else:
                 ios_ver = _parse_ios_version(usb_dev["osVersion"])
-                if ios_ver >= (17, 4) and userspace_ok:
+                if transport == "wifi" and norm in rp_records_by_norm and userspace_ok:
+                    backend = "pymobiledevice3_remotepairing"
+                    state = "connected"
+                elif ios_ver >= (17, 4) and userspace_ok:
                     # iOS 17.4+ uses in-process pure-Python userspace tunnel directly over usbmuxd
                     backend = "pymobiledevice3_rsd"
                     state = "connected"
@@ -402,9 +649,30 @@ class DeviceManager:
                     backend=backend,
                 )
 
+        # 2b. Wireless RemotePairing devices discovered over Bonjour (no USB / no usbmuxd needed)
+        existing_norms = {_normalize_udid(d.udid) for d in devices_by_udid.values()}
+        for rp_dev in self._list_remotepairing_devices(force=force_wireless):
+            udid = rp_dev["udid"]
+            norm = _normalize_udid(udid)
+            if norm in existing_norms:
+                continue
+            existing_norms.add(norm)
+            devices_by_udid[udid] = DeviceInfo(
+                id=udid,
+                udid=udid,
+                name=rp_dev["name"],
+                model=rp_dev["model"],
+                osVersion=rp_dev["osVersion"],
+                kind="physical",
+                transport="wifi",
+                connectionState="connected",
+                developerModeEnabled=True,
+                backend="pymobiledevice3_remotepairing",
+            )
+
         # Include any Wi-Fi / RSD tunnel entries not returned by USB usbmux
         for norm, (udid, addr, port) in tunnel_by_norm.items():
-            if norm not in matched_tunnel_norms and udid not in devices_by_udid:
+            if norm not in matched_tunnel_norms and norm not in existing_norms and udid not in devices_by_udid:
                 devices_by_udid[udid] = DeviceInfo(
                     id=udid,
                     udid=udid,
@@ -600,21 +868,49 @@ class DeviceManager:
 
     async def _connect_rsd_for_device_async(
         self, dev: DeviceInfo, addr: Optional[str], port: Optional[int]
-    ) -> Tuple[Any, str]:
+    ) -> Tuple[Any, str, Any]:
         from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
 
         has_tunneld = bool(addr and port)
-        prefer_userspace = _supports_userspace_tunnel(dev)
+        is_remotepairing = dev.backend == "pymobiledevice3_remotepairing"
+        prefer_userspace = is_remotepairing or _supports_userspace_tunnel(dev)
 
-        async def _connect_userspace() -> Tuple[Any, str]:
+        async def _connect_userspace(remotepairing: bool = False) -> Tuple[Any, str, Any]:
             from pymobiledevice3.remote import userspace_tunnel
 
-            rsd = await userspace_tunnel.establish_userspace_rsd(
-                serial=dev.udid, remotepairing_fallback=False
-            )
-            return rsd, "userspace"
+            tunnel_cls = getattr(userspace_tunnel, "UserspaceRsdTunnel", None)
+            if tunnel_cls is not None:
+                if self._active_userspace_tunnel is not None:
+                    try:
+                        await self._active_userspace_tunnel.aclose()
+                    except Exception:
+                        pass
+                    self._active_userspace_tunnel = None
+                tunnel = tunnel_cls(
+                    serial=dev.udid,
+                    autopair=False,
+                    remotepairing_fallback=False,
+                    remotepairing=remotepairing,
+                )
+                try:
+                    rsd = await tunnel.aopen()
+                except Exception:
+                    try:
+                        await tunnel.aclose()
+                    except Exception:
+                        pass
+                    raise
+                self._active_userspace_tunnel = tunnel
+                return rsd, ("userspace_wifi" if remotepairing else "userspace"), tunnel
 
-        async def _connect_tunneld() -> Tuple[Any, str]:
+            rsd = await userspace_tunnel.establish_userspace_rsd(
+                serial=dev.udid,
+                remotepairing_fallback=False,
+                remotepairing=remotepairing,
+            )
+            return rsd, ("userspace_wifi" if remotepairing else "userspace"), None
+
+        async def _connect_tunneld() -> Tuple[Any, str, Any]:
             assert addr is not None and port is not None
             rsd = RemoteServiceDiscoveryService((addr, int(port)))
             try:
@@ -626,11 +922,14 @@ class DeviceManager:
                     except Exception:
                         pass
                 raise
-            return rsd, "tunneld"
+            return rsd, "tunneld", None
+
+        if is_remotepairing:
+            return await _connect_userspace(remotepairing=True)
 
         if prefer_userspace:
             try:
-                return await _connect_userspace()
+                return await _connect_userspace(remotepairing=False)
             except Exception as userspace_exc:
                 if has_tunneld:
                     logger.warning(
@@ -651,11 +950,11 @@ class DeviceManager:
                         dev.udid,
                         tunneld_exc,
                     )
-                    return await _connect_userspace()
+                    return await _connect_userspace(remotepairing=False)
                 raise
 
         if _userspace_tunnel_available() and dev.transport != "tunnel":
-            return await _connect_userspace()
+            return await _connect_userspace(remotepairing=False)
 
         raise DeviceControlError(
             f"未检测到「{dev.name}」的 iOS 17+ 隧道。请点击顶部「启动隧道」（Windows 需以管理员权限运行软件）。"
@@ -666,7 +965,7 @@ class DeviceManager:
     ) -> Dict[str, Any]:
         from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 
-        rsd, mode = await self._connect_rsd_for_device_async(dev, addr, port)
+        rsd, mode, userspace_tunnel_obj = await self._connect_rsd_for_device_async(dev, addr, port)
         dvt: Any = None
         loc_sim: Any = None
         async_dvt = False
@@ -691,13 +990,20 @@ class DeviceManager:
                 "dvt": dvt,
                 "loc_sim": loc_sim,
                 "async_dvt": async_dvt,
+                "userspace_tunnel": userspace_tunnel_obj,
                 "mode": mode,
                 "addr": addr,
                 "port": int(port) if port is not None else None,
             }
         except Exception:
             await self._close_session_objects_async(
-                {"rsd": rsd, "dvt": dvt, "loc_sim": loc_sim, "async_dvt": async_dvt}
+                {
+                    "rsd": rsd,
+                    "dvt": dvt,
+                    "loc_sim": loc_sim,
+                    "async_dvt": async_dvt,
+                    "userspace_tunnel": userspace_tunnel_obj,
+                }
             )
             raise
 
@@ -706,6 +1012,7 @@ class DeviceManager:
         dvt = session.get("dvt")
         rsd = session.get("rsd")
         async_dvt = bool(session.get("async_dvt"))
+        userspace_tunnel_obj = session.get("userspace_tunnel")
 
         if loc_sim is not None and hasattr(loc_sim, "__aexit__"):
             try:
@@ -720,7 +1027,14 @@ class DeviceManager:
                     dvt.__exit__(None, None, None)
             except Exception:
                 pass
-        if rsd is not None and hasattr(rsd, "close"):
+        if userspace_tunnel_obj is not None:
+            try:
+                await userspace_tunnel_obj.aclose()
+            except Exception:
+                pass
+            if self._active_userspace_tunnel is userspace_tunnel_obj:
+                self._active_userspace_tunnel = None
+        elif rsd is not None and hasattr(rsd, "close"):
             try:
                 await _maybe_await(rsd.close())
             except Exception:
@@ -732,12 +1046,13 @@ class DeviceManager:
 
         # Refresh tunnel address if missing
         addr, port = dev.rsdAddress, dev.rsdPort
+        is_userspace_capable = dev.backend == "pymobiledevice3_remotepairing" or _supports_userspace_tunnel(dev)
         if not addr or not port:
             hit = self._lookup_tunnel_for_udid(dev.udid)
             if hit:
                 addr, port = hit
                 dev.rsdAddress, dev.rsdPort = addr, port
-            elif not _supports_userspace_tunnel(dev):
+            elif not is_userspace_capable:
                 raise DeviceControlError(
                     f"未检测到「{dev.name}」的 iOS 17+ 隧道。请点击顶部「启动隧道」（Windows 需以管理员权限运行软件）。"
                 )
@@ -752,7 +1067,7 @@ class DeviceManager:
                 return
             except Exception as first_exc:
                 self._close_dvt_session(dev.udid)
-                if self._is_ddi_missing_error(first_exc) and dev.transport != "tunnel":
+                if self._is_ddi_missing_error(first_exc) and dev.transport == "usb":
                     logger.warning("DVT service unavailable for %s (%s), attempting auto-mount DDI", dev.udid, first_exc)
                     try:
                         self._run_async(self._auto_mount_ddi_async(dev.udid), timeout=45.0)
@@ -794,7 +1109,7 @@ class DeviceManager:
     ) -> None:
         session = self._dvt_sessions.get(dev.udid)
         if session is not None:
-            is_userspace = session.get("mode") == "userspace"
+            is_userspace = session.get("mode") in ("userspace", "userspace_wifi")
             same_tunnel = session.get("addr") == addr and session.get("port") == port
             if not is_userspace and not same_tunnel:
                 self._dvt_sessions.pop(dev.udid, None)
@@ -830,7 +1145,8 @@ class DeviceManager:
             if hit:
                 addr, port = hit
 
-        if _pymobiledevice3_available() and ((addr and port) or _supports_userspace_tunnel(dev)):
+        is_userspace_capable = dev.backend == "pymobiledevice3_remotepairing" or _supports_userspace_tunnel(dev)
+        if _pymobiledevice3_available() and ((addr and port) or is_userspace_capable):
             temp_session = None
             try:
                 temp_session = await self._open_dvt_session_async(

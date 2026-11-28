@@ -151,7 +151,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   textAlign: "left",
                 }}
               >
-                <span style={{ fontSize: 12, fontWeight: 500 }}>{item.title}</span>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 6 }}>
+                  <span style={{ fontSize: 12, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.title}</span>
+                  {item.source && (
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        padding: "1px 5px",
+                        borderRadius: 999,
+                        background: "var(--inner-card-bg)",
+                        color: "var(--text-secondary)",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {item.source === "amap" ? "高德" : item.source === "arcgis" ? "ArcGIS" : "OSM"}
+                    </span>
+                  )}
+                </div>
                 <span style={{ fontSize: 10, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>
                   {item.subtitle}
                 </span>

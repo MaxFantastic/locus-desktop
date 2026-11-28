@@ -34,7 +34,7 @@ import { RouteModePanel } from "./components/RouteModePanel";
 import { LibraryPanel } from "./components/LibraryPanel";
 import { PlaybackDock } from "./components/PlaybackDock";
 import { MapControls } from "./components/MapControls";
-import { SavePinModal, SaveRouteModal, SetupGuideModal } from "./components/Modals";
+import { SavePinModal, SaveRouteModal, SetupGuideModal, WirelessModal } from "./components/Modals";
 
 const PREFS_STORAGE_KEY = "locus_desktop_prefs_v1";
 
@@ -50,6 +50,7 @@ interface PersistedPrefs {
   loopCount?: number;
   naturalJitter?: boolean;
   followBeacon?: boolean;
+  amapKey?: string;
   savedViewport?: { center: LatLon; zoom: number };
 }
 
@@ -85,6 +86,7 @@ function loadPersistedPrefs(): PersistedPrefs {
     }
     if (typeof parsed.naturalJitter === "boolean") out.naturalJitter = parsed.naturalJitter;
     if (typeof parsed.followBeacon === "boolean") out.followBeacon = parsed.followBeacon;
+    if (typeof parsed.amapKey === "string") out.amapKey = parsed.amapKey;
     if (
       parsed.savedViewport &&
       typeof parsed.savedViewport === "object" &&
@@ -125,9 +127,11 @@ export const App: React.FC = () => {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [showSaveRouteModal, setShowSaveRouteModal] = useState(false);
   const [showSavePinModal, setShowSavePinModal] = useState(false);
+  const [showWirelessModal, setShowWirelessModal] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [viewportAction, setViewportAction] = useState<ViewportAction | null>(null);
   const [followBeacon, setFollowBeacon] = useState<boolean>(initialPrefs.followBeacon ?? true);
+  const [amapKey, setAmapKey] = useState<string>(initialPrefs.amapKey ?? "");
   const [savedViewport, setSavedViewport] = useState<{ center: LatLon; zoom: number } | null>(
     initialPrefs.savedViewport ?? null
   );
@@ -177,6 +181,8 @@ export const App: React.FC = () => {
   // Refs for 20Hz playback loop & coalescing device dispatch
   const toastTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
+  const suppressNextSearchRef = useRef(false);
+  const searchNonceRef = useRef(0);
   const playbackRef = useRef({
     traveled: 0,
     forward: true,
@@ -200,12 +206,12 @@ export const App: React.FC = () => {
     setLonInput(converted.longitude.toFixed(6));
   }, []);
 
-  const refreshDevices = useCallback(async (silent = false) => {
+  const refreshDevices = useCallback(async (silent = false, forceWireless = false) => {
     if (refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
     if (!silent) setIsRefreshingDevices(true);
     try {
-      const data = await api.listDevices();
+      const data = await api.listDevices(forceWireless);
       setDevices(data.devices);
       setEnvironment(data.environment);
       setSelectedDeviceId((prev) => {
@@ -240,6 +246,7 @@ export const App: React.FC = () => {
         loopCount,
         naturalJitter,
         followBeacon,
+        amapKey: amapKey || undefined,
         savedViewport: savedViewport ?? undefined,
       };
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
@@ -258,6 +265,7 @@ export const App: React.FC = () => {
     loopCount,
     naturalJitter,
     followBeacon,
+    amapKey,
     savedViewport,
   ]);
 
@@ -629,7 +637,7 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts: Space (play/pause), Arrow/WASD (nudge in pin mode), Ctrl+Z (undo waypoint)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showSaveRouteModal || showSavePinModal || showGuideModal) return;
+      if (showSaveRouteModal || showSavePinModal || showGuideModal || showWirelessModal) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
@@ -678,6 +686,7 @@ export const App: React.FC = () => {
     showSaveRouteModal,
     showSavePinModal,
     showGuideModal,
+    showWirelessModal,
     waypoints.length,
     activeMode,
     playbackState,
@@ -687,6 +696,34 @@ export const App: React.FC = () => {
     isDispatching,
     handleNudge,
   ]);
+
+  // Debounced live POI search (450ms)
+  useEffect(() => {
+    if (suppressNextSearchRef.current) {
+      suppressNextSearchRef.current = false;
+      return;
+    }
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2 || parseCoordinateString(trimmed)) {
+      if (!trimmed) setSearchResults([]);
+      return;
+    }
+    const nonce = ++searchNonceRef.current;
+    const timer = window.setTimeout(async () => {
+      setIsSearching(true);
+      try {
+        const res = await api.searchPlaces(trimmed, chinaAutoCorrect, amapKey);
+        if (searchNonceRef.current === nonce) {
+          setSearchResults(res.results);
+        }
+      } catch {
+        // silent on debounce
+      } finally {
+        if (searchNonceRef.current === nonce) setIsSearching(false);
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, chinaAutoCorrect, amapKey]);
 
   const handleSearchSubmit = async () => {
     const trimmed = searchQuery.trim();
@@ -704,15 +741,18 @@ export const App: React.FC = () => {
       return;
     }
 
+    const nonce = ++searchNonceRef.current;
     setIsSearching(true);
     try {
-      const res = await api.searchPlaces(trimmed);
-      setSearchResults(res.results);
-      if (res.results.length === 0) showToast("未找到匹配地点");
+      const res = await api.searchPlaces(trimmed, chinaAutoCorrect, amapKey);
+      if (searchNonceRef.current === nonce) {
+        setSearchResults(res.results);
+        if (res.results.length === 0) showToast("未找到匹配地点");
+      }
     } catch {
-      showToast("搜索服务暂不可用");
+      if (searchNonceRef.current === nonce) showToast("搜索服务暂不可用");
     } finally {
-      setIsSearching(false);
+      if (searchNonceRef.current === nonce) setIsSearching(false);
     }
   };
 
@@ -730,6 +770,7 @@ export const App: React.FC = () => {
           isSearching={isSearching}
           onSelectSearchResult={(item) => {
             const wgs = { latitude: item.latitude, longitude: item.longitude };
+            suppressNextSearchRef.current = true;
             setSearchResults([]);
             setSearchQuery(item.title);
             if (activeMode === "route") appendWaypoint(wgs, item.title);
@@ -1020,7 +1061,7 @@ export const App: React.FC = () => {
               devices={devices}
               selectedDeviceId={selectedDeviceId}
               onSelectDevice={setSelectedDeviceId}
-              onRefresh={() => void refreshDevices(false)}
+              onRefresh={() => void refreshDevices(false, true)}
               isRefreshing={isRefreshingDevices}
               environment={environment}
               onStartTunnel={async () => {
@@ -1035,6 +1076,7 @@ export const App: React.FC = () => {
               isSimulating={isSimulating}
               activeSimulated={activeSimulated}
               onClearLocation={() => void handleClearLocation()}
+              onOpenWireless={() => setShowWirelessModal(true)}
               onOpenGuide={() => setShowGuideModal(true)}
             />
           </div>
@@ -1198,7 +1240,22 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showGuideModal && <SetupGuideModal environment={environment} onClose={() => setShowGuideModal(false)} />}
+      {showWirelessModal && (
+        <WirelessModal
+          devices={devices}
+          onDevicesUpdated={() => refreshDevices(true, true)}
+          onClose={() => setShowWirelessModal(false)}
+        />
+      )}
+
+      {showGuideModal && (
+        <SetupGuideModal
+          environment={environment}
+          amapKey={amapKey}
+          onChangeAmapKey={setAmapKey}
+          onClose={() => setShowGuideModal(false)}
+        />
+      )}
     </div>
   );
 };

@@ -1,6 +1,7 @@
-import React, { useState } from "react";
-import { Bookmark, HelpCircle, Star, X } from "lucide-react";
-import { EnvironmentStatus } from "../lib/types";
+import React, { useEffect, useState } from "react";
+import { Bookmark, CheckCircle2, HelpCircle, Radio, RefreshCw, Star, Trash2, Usb, Wifi, X } from "lucide-react";
+import { api } from "../lib/api";
+import { EnvironmentStatus, IOSDevice, WirelessStatus } from "../lib/types";
 import { formatDistance } from "../lib/geo";
 
 const overlayStyle: React.CSSProperties = {
@@ -108,8 +109,10 @@ export const SavePinModal: React.FC<{
 
 export const SetupGuideModal: React.FC<{
   environment: EnvironmentStatus | null;
+  amapKey: string;
+  onChangeAmapKey: (val: string) => void;
   onClose: () => void;
-}> = ({ environment, onClose }) => {
+}> = ({ environment, amapKey, onChangeAmapKey, onClose }) => {
   const steps = [
     {
       num: "1",
@@ -179,8 +182,301 @@ export const SetupGuideModal: React.FC<{
           </div>
         ))}
 
+        <div className="inner-card" style={{ padding: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>高德 Web 服务 Key（可选 · 增强国内搜索）</div>
+          <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+            留空时默认并发使用内置 ArcGIS + OSM 双引擎搜索；填入高德 Web 服务 Key 后将优先检索高德 POI 并自动纠偏至 WGS-84。
+          </div>
+          <input
+            className="field-input mono"
+            style={{ marginTop: 6, fontSize: 11.5 }}
+            placeholder="可选：输入高德 Web 服务 Key（仅本地保存）"
+            value={amapKey}
+            onChange={(e) => onChangeAmapKey(e.target.value)}
+          />
+        </div>
+
         <div style={{ display: "flex", justifyContent: "flex-end" }}>
           <button className="btn btn-primary" onClick={onClose}>我知道了</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const WirelessModal: React.FC<{
+  devices: IOSDevice[];
+  onDevicesUpdated: () => Promise<void>;
+  onClose: () => void;
+}> = ({ devices, onDevicesUpdated, onClose }) => {
+  const [status, setStatus] = useState<WirelessStatus | null>(null);
+  const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [okMsg, setOkMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  const usbDevice = devices.find((d) => d.kind === "physical" && d.transport === "usb");
+  const pairState = status?.pairHost;
+  const isHosting = pairState?.status === "advertising" || pairState?.status === "pin_ready";
+
+  const loadStatus = async () => {
+    try {
+      const s = await api.getWirelessStatus();
+      setStatus(s);
+    } catch (err) {
+      setErrMsg((err as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    void loadStatus();
+  }, []);
+
+  useEffect(() => {
+    if (!isHosting) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const s = await api.getWirelessStatus();
+        setStatus(s);
+        if (s.pairHost.status === "paired") {
+          setOkMsg(`已完成无线配对：${s.pairHost.pairedDevice?.name || "iPhone"}，正在扫描局域网设备...`);
+          await api.scanWireless();
+          await onDevicesUpdated();
+        } else if (s.pairHost.status === "error") {
+          setErrMsg(s.pairHost.error || "无线配对失败");
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isHosting, onDevicesUpdated]);
+
+  const handleClose = async () => {
+    if (isHosting) {
+      try {
+        await api.cancelWirelessPairHost();
+      } catch {
+        // ignore
+      }
+    }
+    onClose();
+  };
+
+  return (
+    <div style={overlayStyle} onClick={() => void handleClose()}>
+      <div
+        className="glass-surface"
+        style={{ width: 520, maxHeight: "86vh", overflowY: "auto", borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 13 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
+            <Wifi size={18} color="var(--accent-primary)" /> Wi-Fi 无线连接与 RemotePairing 配对
+          </div>
+          <button className="btn" style={{ padding: 4, background: "transparent", color: "var(--text-secondary)" }} onClick={() => void handleClose()}>
+            <X size={15} />
+          </button>
+        </div>
+
+        <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+          配对一次后，确保电脑与 iPhone 在同一 Wi-Fi 局域网，无需数据线即可直接无线发现并建立免管理员用户态定位隧道。
+        </div>
+
+        {okMsg && (
+          <div className="inner-card" style={{ borderColor: "rgba(41, 184, 112, 0.45)", background: "rgba(41, 184, 112, 0.1)", color: "#15803d", fontSize: 12, flexDirection: "row", alignItems: "center", gap: 7 }}>
+            <CheckCircle2 size={15} />
+            <span>{okMsg}</span>
+          </div>
+        )}
+        {errMsg && (
+          <div className="inner-card" style={{ borderColor: "rgba(230, 71, 77, 0.5)", background: "rgba(230, 71, 77, 0.1)", color: "var(--accent-red)", fontSize: 12 }}>
+            {errMsg}
+          </div>
+        )}
+
+        {/* Option 1: Promptless USB Bootstrap */}
+        <div className="inner-card">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
+              <Usb size={14} color="var(--accent-primary)" /> 方式一（推荐）：通过 USB 一键开启无线配对
+            </div>
+            <span style={{ fontSize: 10.5, padding: "2px 7px", borderRadius: 999, background: "rgba(10, 122, 255, 0.12)", color: "var(--accent-primary)", fontWeight: 600 }}>
+              免输配对码
+            </span>
+          </div>
+          <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+            先用数据线临时连接一次，自动开启 iPhone 无线调试并写入 RemotePairing 凭证，之后即可直接拔线使用。
+          </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 4 }}>
+            <span style={{ fontSize: 11.5, color: usbDevice ? "var(--text-primary)" : "var(--text-secondary)" }}>
+              {usbDevice ? `已检测到 USB 设备：${usbDevice.name} (iOS ${usbDevice.osVersion})` : "当前未检测到 USB 连接的 iPhone"}
+            </span>
+            <button
+              className="btn btn-primary"
+              disabled={!usbDevice || Boolean(busyMsg)}
+              onClick={async () => {
+                if (!usbDevice) return;
+                setErrMsg(null);
+                setOkMsg(null);
+                setBusyMsg("bootstrap");
+                try {
+                  const res = await api.bootstrapWirelessUsb(usbDevice.id);
+                  setOkMsg(res.message);
+                  await loadStatus();
+                  await onDevicesUpdated();
+                } catch (err) {
+                  setErrMsg((err as Error).message);
+                } finally {
+                  setBusyMsg(null);
+                }
+              }}
+            >
+              {busyMsg === "bootstrap" ? "配置中..." : "一键配置无线"}
+            </button>
+          </div>
+        </div>
+
+        {/* Option 2: Pure Wireless Pair-Host (iOS 27+) */}
+        <div className="inner-card">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
+              <Radio size={14} color="var(--accent-primary)" /> 方式二：纯无线 6 位配对码配对（iOS 27+）
+            </div>
+            {isHosting && (
+              <span style={{ fontSize: 10.5, color: "var(--accent-primary)", fontWeight: 600 }}>广播中...</span>
+            )}
+          </div>
+          <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+            1. 确保手机与电脑处于同一 Wi-Fi 并已开启「开发者模式」；<br />
+            2. 点击右侧「开始广播」后，在 iPhone 打开「设置 → 开发者 → 已配对的 Mac」；<br />
+            3. 在“其他设备”中点选 <span className="mono">{pairState?.hostName || "本电脑"}</span> 并输入下方 6 位配对码。
+          </div>
+
+          {pairState?.pin && isHosting && (
+            <div
+              className="mono"
+              style={{
+                textAlign: "center",
+                fontSize: 26,
+                fontWeight: 800,
+                letterSpacing: 6,
+                padding: "10px 12px",
+                borderRadius: 10,
+                background: "rgba(10, 122, 255, 0.1)",
+                color: "var(--accent-primary)",
+                border: "1px dashed rgba(10, 122, 255, 0.45)",
+              }}
+            >
+              {pairState.pin}
+            </div>
+          )}
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            {isHosting ? (
+              <button
+                className="btn btn-subtle"
+                onClick={async () => {
+                  const s = await api.cancelWirelessPairHost();
+                  setStatus(s);
+                }}
+              >
+                停止广播
+              </button>
+            ) : (
+              <button
+                className="btn btn-subtle"
+                disabled={Boolean(busyMsg)}
+                onClick={async () => {
+                  setErrMsg(null);
+                  setOkMsg(null);
+                  try {
+                    const s = await api.startWirelessPairHost();
+                    setStatus(s);
+                  } catch (err) {
+                    setErrMsg((err as Error).message);
+                  }
+                }}
+              >
+                <Radio size={13} /> 开始局域网配对广播
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Saved Wireless Pairing Records */}
+        <div className="inner-card">
+          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)" }}>
+            已保存的无线配对凭证 ({status?.pairedRecords.length ?? 0})
+          </div>
+          {!status || status.pairedRecords.length === 0 ? (
+            <div style={{ fontSize: 11.5, color: "var(--text-secondary)", padding: "4px 0" }}>
+              暂无无线配对记录，请先通过上方任一方式完成一次配对。
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {status.pairedRecords.map((rec) => (
+                <div
+                  key={rec.identifier}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "6px 8px",
+                    borderRadius: 8,
+                    background: "var(--inner-card-bg)",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600 }}>
+                      {rec.name || "iPhone"} {rec.model ? `· ${rec.model}` : ""}
+                    </div>
+                    <div className="mono" style={{ fontSize: 10.5, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {rec.identifier} {rec.hasAltIrk ? "· altIRK 就绪" : "· 需重新配对"}
+                    </div>
+                  </div>
+                  <button
+                    className="btn"
+                    style={{ padding: 5, background: "transparent", color: "var(--accent-red)" }}
+                    title="移除该无线配对凭证"
+                    onClick={async () => {
+                      const s = await api.deleteWirelessRecord(rec.identifier);
+                      setStatus(s);
+                      await onDevicesUpdated();
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <button
+            className="btn btn-subtle"
+            disabled={Boolean(busyMsg)}
+            onClick={async () => {
+              setErrMsg(null);
+              setBusyMsg("scan");
+              try {
+                const res = await api.scanWireless();
+                setStatus(res.wireless);
+                await onDevicesUpdated();
+                const wifiCnt = res.devices.filter((d) => d.transport === "wifi").length;
+                setOkMsg(wifiCnt > 0 ? `扫描完成，发现 ${wifiCnt} 台无线设备` : "未扫描到在线无线设备，请确认手机与电脑在同一 Wi-Fi 且屏幕已唤醒");
+              } catch (err) {
+                setErrMsg((err as Error).message);
+              } finally {
+                setBusyMsg(null);
+              }
+            }}
+          >
+            <RefreshCw size={13} className={busyMsg === "scan" ? "spin" : ""} />
+            {busyMsg === "scan" ? "扫描中..." : "立即扫描局域网设备"}
+          </button>
+          <button className="btn btn-primary" onClick={() => void handleClose()}>完成</button>
         </div>
       </div>
     </div>

@@ -6,6 +6,7 @@ import {
   SavedPin,
   SavedRoute,
   SearchResultItem,
+  WirelessStatus,
 } from "./types";
 
 let cachedBaseUrl: string | null = null;
@@ -53,7 +54,28 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; environment: EnvironmentStatus }>("/api/health"),
-  listDevices: () => request<{ devices: IOSDevice[]; environment: EnvironmentStatus }>("/api/devices"),
+  listDevices: (forceWireless = false) =>
+    request<{ devices: IOSDevice[]; environment: EnvironmentStatus }>(
+      `/api/devices${forceWireless ? "?force_wireless=true" : ""}`
+    ),
+  getWirelessStatus: () => request<WirelessStatus>("/api/wireless/status"),
+  bootstrapWirelessUsb: (deviceId: string) =>
+    request<{ ok: boolean; udid: string; message: string }>(
+      `/api/wireless/bootstrap-usb/${encodeURIComponent(deviceId)}`,
+      { method: "POST" }
+    ),
+  startWirelessPairHost: (hostName?: string) =>
+    request<WirelessStatus>("/api/wireless/pair-host/start", {
+      method: "POST",
+      body: JSON.stringify(hostName ? { hostName } : {}),
+    }),
+  cancelWirelessPairHost: () => request<WirelessStatus>("/api/wireless/pair-host/cancel", { method: "POST" }),
+  scanWireless: () =>
+    request<{ devices: IOSDevice[]; environment: EnvironmentStatus; wireless: WirelessStatus }>("/api/wireless/scan", {
+      method: "POST",
+    }),
+  deleteWirelessRecord: (identifier: string) =>
+    request<WirelessStatus>(`/api/wireless/records/${encodeURIComponent(identifier)}`, { method: "DELETE" }),
   startTunnel: () => request<{ started: boolean; alreadyRunning: boolean; activeTunnelCount: number }>("/api/tunnel/start", { method: "POST" }),
   mountDDI: (deviceId: string) => request<{ ok: boolean; message: string }>(`/api/devices/${encodeURIComponent(deviceId)}/mount-ddi`, { method: "POST" }),
   setLocation: (deviceId: string, latitude: number, longitude: number) =>
@@ -95,5 +117,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ waypoints, mode, chinaAutoCorrect }),
     }),
-  searchPlaces: (q: string) => request<{ results: SearchResultItem[] }>(`/api/search?q=${encodeURIComponent(q)}`),
+  searchPlaces: (q: string, chinaAutoCorrect = true, amapKey = "") => {
+    const params = new URLSearchParams({
+      q,
+      chinaAutoCorrect: String(chinaAutoCorrect),
+    });
+    if (amapKey.trim()) params.set("amapKey", amapKey.trim());
+    return request<{ results: SearchResultItem[] }>(`/api/search?${params.toString()}`);
+  },
 };

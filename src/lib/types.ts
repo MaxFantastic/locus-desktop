@@ -65,6 +65,28 @@ export interface EnvironmentStatus {
 export interface SearchResultItem extends LatLon {
   title: string;
   subtitle: string;
+  source?: "amap" | "arcgis" | "osm";
+}
+
+export interface WirelessPairedRecord {
+  identifier: string;
+  name?: string | null;
+  model?: string | null;
+  hasAltIrk: boolean;
+}
+
+export interface PairHostState {
+  status: "idle" | "advertising" | "pin_ready" | "paired" | "cancelled" | "error";
+  hostName: string;
+  pin?: string | null;
+  pairedDevice?: { name: string; model: string; udid: string } | null;
+  error?: string | null;
+}
+
+export interface WirelessStatus {
+  pairedRecords: WirelessPairedRecord[];
+  pairHost: PairHostState;
+  userspaceTunnelAvailable: boolean;
 }
 
 export interface SpeedPreset {
