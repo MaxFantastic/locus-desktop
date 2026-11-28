@@ -139,12 +139,13 @@ export function bearingDegrees(a: LatLon, b: LatLon): number {
 
 export function interpolateAlongPath(
   points: LatLon[],
-  targetMeters: number
+  targetMeters: number,
+  precomputedCum?: number[]
 ): { coordinate: LatLon; heading: number; progress: number } {
   if (points.length === 0) return { coordinate: { latitude: 0, longitude: 0 }, heading: 0, progress: 0 };
   if (points.length === 1) return { coordinate: points[0], heading: 0, progress: 0 };
 
-  const cum = cumulativeDistances(points);
+  const cum = precomputedCum && precomputedCum.length === points.length ? precomputedCum : cumulativeDistances(points);
   const total = cum[cum.length - 1];
   if (total <= 0.0001) return { coordinate: points[0], heading: 0, progress: 0 };
 
@@ -179,9 +180,9 @@ export function interpolateAlongPath(
   return { coordinate: points[0], heading: 0, progress: 0 };
 }
 
-export function completedSubpath(points: LatLon[], targetMeters: number): LatLon[] {
+export function completedSubpath(points: LatLon[], targetMeters: number, precomputedCum?: number[]): LatLon[] {
   if (points.length < 2) return points;
-  const cum = cumulativeDistances(points);
+  const cum = precomputedCum && precomputedCum.length === points.length ? precomputedCum : cumulativeDistances(points);
   const total = cum[cum.length - 1];
   if (total <= 0.0001) return [points[0]];
 

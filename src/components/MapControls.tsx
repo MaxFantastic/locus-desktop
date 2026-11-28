@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Crosshair, Layers, Minus, Plus } from "lucide-react";
+import { Check, Crosshair, Layers, LocateFixed, Minus, Plus } from "lucide-react";
 import { MapLayerId } from "../lib/types";
 
 interface MapControlsProps {
@@ -8,6 +8,8 @@ interface MapControlsProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFitRouteOrPin: () => void;
+  followBeacon: boolean;
+  onToggleFollowBeacon: () => void;
 }
 
 const LAYERS: { id: MapLayerId; label: string }[] = [
@@ -22,6 +24,8 @@ export const MapControls: React.FC<MapControlsProps> = ({
   onZoomIn,
   onZoomOut,
   onFitRouteOrPin,
+  followBeacon,
+  onToggleFollowBeacon,
 }) => {
   const [openLayerMenu, setOpenLayerMenu] = useState(false);
 
@@ -119,6 +123,20 @@ export const MapControls: React.FC<MapControlsProps> = ({
           title="居中显示标点或轨迹"
         >
           <Crosshair size={15} />
+        </button>
+        <div style={{ width: 22, height: 1, background: "var(--inner-card-border)" }} />
+        <button
+          className="btn"
+          style={{
+            width: 40,
+            height: 36,
+            background: followBeacon ? "rgba(10, 122, 255, 0.14)" : "transparent",
+            color: followBeacon ? "var(--accent-primary)" : "var(--text-primary)",
+          }}
+          onClick={onToggleFollowBeacon}
+          title={followBeacon ? "视角自动跟随中（点击关闭）" : "开启视角自动跟随定位点"}
+        >
+          <LocateFixed size={15} />
         </button>
       </div>
     </div>

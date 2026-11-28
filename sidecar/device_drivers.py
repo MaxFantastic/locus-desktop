@@ -752,6 +752,22 @@ class DeviceManager:
                 return
             except Exception as first_exc:
                 self._close_dvt_session(dev.udid)
+                if self._is_ddi_missing_error(first_exc) and dev.transport != "tunnel":
+                    logger.warning("DVT service unavailable for %s (%s), attempting auto-mount DDI", dev.udid, first_exc)
+                    try:
+                        self._run_async(self._auto_mount_ddi_async(dev.udid), timeout=45.0)
+                        self._run_async(
+                            self._pm3_rsd_set_location_async(
+                                dev, addr, int(port) if port is not None else None, lat, lon
+                            ),
+                            timeout=30.0,
+                        )
+                        return
+                    except Exception as ddi_exc:
+                        self._close_dvt_session(dev.udid)
+                        raise DeviceControlError(
+                            self._translate_pm3_error(str(ddi_exc), dev.name)
+                        ) from ddi_exc
                 if had_cached_session:
                     # Stale session or rotated tunnel port: refresh tunnel and retry once
                     hit = self._lookup_tunnel_for_udid(dev.udid)
@@ -880,6 +896,18 @@ class DeviceManager:
     def _close_all_dvt_sessions(self) -> None:
         for udid in list(self._dvt_sessions.keys()):
             self._close_dvt_session(udid)
+
+    @staticmethod
+    def _is_ddi_missing_error(exc: Exception) -> bool:
+        cls_name = type(exc).__name__.lower()
+        msg = str(exc).lower()
+        return (
+            "invalidservice" in cls_name
+            or "developerdiskimage" in cls_name
+            or "invalidservice" in msg
+            or "developerdiskimage" in msg
+            or "com.apple.instruments" in msg
+        )
 
     @staticmethod
     def _translate_pm3_error(raw: str, device_name: str) -> str:

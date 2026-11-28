@@ -296,3 +296,50 @@ def test_async_pm3_v11_device_discovery_and_dvt_location(monkeypatch):
         ]
     finally:
         mgr2.stop_tunneld()
+
+
+def test_ddi_auto_mount_retry_on_invalid_service(monkeypatch):
+    import device_drivers
+
+    mgr = device_drivers.DeviceManager()
+    dev = device_drivers.DeviceInfo(
+        id="00008150-0019348A3C83C01C",
+        udid="00008150-0019348A3C83C01C",
+        name="MXF",
+        model="iPhone18,3",
+        osVersion="27.2",
+        kind="physical",
+        transport="usb",
+        connectionState="connected",
+        developerModeEnabled=True,
+        backend="pymobiledevice3_rsd",
+    )
+    mgr._cached_devices[dev.id] = dev
+
+    calls = []
+    attempts = {"count": 0}
+
+    async def fake_set_location_async(target_dev, addr, port, lat, lon):
+        attempts["count"] += 1
+        calls.append(("set_attempt", attempts["count"], lat, lon))
+        if attempts["count"] == 1:
+            raise RuntimeError("InvalidServiceError: com.apple.instruments.dtservicehub")
+
+    async def fake_auto_mount(udid: str):
+        calls.append(("auto_mount", udid))
+
+    monkeypatch.setattr(device_drivers, "_pymobiledevice3_available", lambda: True)
+    monkeypatch.setattr(device_drivers, "_userspace_tunnel_available", lambda: True)
+    monkeypatch.setattr(mgr, "_lookup_tunnel_for_udid", lambda udid: None)
+    monkeypatch.setattr(mgr, "_pm3_rsd_set_location_async", fake_set_location_async)
+    monkeypatch.setattr(mgr, "_auto_mount_ddi_async", fake_auto_mount)
+
+    try:
+        mgr.set_location(dev.id, 31.30412, 120.63132)
+        assert calls == [
+            ("set_attempt", 1, 31.30412, 120.63132),
+            ("auto_mount", "00008150-0019348A3C83C01C"),
+            ("set_attempt", 2, 31.30412, 120.63132),
+        ]
+    finally:
+        mgr.stop_tunneld()

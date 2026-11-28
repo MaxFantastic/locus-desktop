@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  completedSubpath,
   convertCoordinate,
+  cumulativeDistances,
   gcj02ToWgs84,
   haversineDistance,
+  interpolateAlongPath,
   isOutOfChina,
   offsetCoordinate,
   parseCoordinateString,
@@ -51,5 +54,23 @@ describe("geo math", () => {
     expect(totalPlannedDistance(openLap, "once", 5)).toBeCloseTo(openLap, 2);
     expect(totalPlannedDistance(openLap, "loop", 12)).toBeCloseTo(openLap * 12, 2);
     expect(totalPlannedDistance(openLap, "pingPong", 3)).toBeCloseTo(openLap * 6, 2);
+  });
+
+  it("interpolates and builds completed subpath using precomputed cumulative distances", () => {
+    const p1 = { latitude: 31.3, longitude: 120.63 };
+    const p2 = offsetCoordinate(p1, 200, 90);
+    const p3 = offsetCoordinate(p2, 200, 0);
+    const pts = [p1, p2, p3];
+    const cum = cumulativeDistances(pts);
+
+    const mid = interpolateAlongPath(pts, cum[1] + 100, cum);
+    const expected = interpolateAlongPath(pts, cum[1] + 100);
+    expect(mid.progress).toBeCloseTo(expected.progress, 6);
+    expect(mid.coordinate.latitude).toBeCloseTo(expected.coordinate.latitude, 6);
+    expect(mid.coordinate.longitude).toBeCloseTo(expected.coordinate.longitude, 6);
+
+    const trail = completedSubpath(pts, cum[1] + 100, cum);
+    expect(trail).toHaveLength(3);
+    expect(trail[2].latitude).toBeCloseTo(mid.coordinate.latitude, 6);
   });
 });

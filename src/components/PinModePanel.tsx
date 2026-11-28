@@ -242,7 +242,7 @@ export const PinModePanel: React.FC<PinModePanelProps> = ({
         </div>
 
         <div style={{ fontSize: 10.5, color: "var(--text-secondary)", padding: "0 4px" }}>
-          提示：左键点击地图任意位置选取坐标，或右键地图快速传送 / 添加途经点。
+          提示：左键选点、右键快速传送 / 加途经点，定点模式支持方向键或 WASD 微调。
         </div>
       </div>
 

@@ -123,8 +123,8 @@ export const SetupGuideModal: React.FC<{
     },
     {
       num: "3",
-      title: "Windows 控制 iOS 17+ 需以管理员权限启动隧道",
-      desc: "右键 Locus.exe 选择「以管理员身份运行」，连接手机后点击顶部「启动隧道」（基于 pymobiledevice3 CoreDevice 隧道，免越狱）。",
+      title: "iOS 17.4+ 内置用户态隧道免管理员直连",
+      desc: "iOS 17.4 及以上系统（含 iOS 18/26/27）已支持内置纯 Python 用户态隧道，普通权限打开即连，不受代理 TUN 模式或防火墙拦截影响。仅 iOS 17.0–17.3 仍需右键「以管理员身份运行」并点击顶部「启动隧道」。",
     },
     {
       num: "4",
@@ -146,7 +146,9 @@ export const SetupGuideModal: React.FC<{
         {environment && (
           <div className="inner-card mono" style={{ fontSize: 11, padding: 9 }}>
             <div>系统：{environment.platform} · 管理员权限：{environment.isAdmin ? "是" : "否"} · pymobiledevice3：{environment.pymobiledevice3Available ? "就绪" : "缺失"}</div>
-            <div>隧道状态：{environment.tunneldRunning ? `运行中 (${environment.activeTunnelCount} 台)` : "未启动"} {environment.devicectlAvailable ? "· macOS devicectl 可用" : ""}</div>
+            <div>
+              内置用户态隧道：{environment.userspaceTunnelAvailable ? "就绪（免管理员）" : "不可用"} · 外部隧道：{environment.tunneldRunning ? `运行中 (${environment.activeTunnelCount} 台)` : "未启动"} {environment.devicectlAvailable ? "· macOS devicectl 可用" : ""}
+            </div>
           </div>
         )}
 

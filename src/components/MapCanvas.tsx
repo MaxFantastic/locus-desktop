@@ -23,6 +23,10 @@ interface MapCanvasProps {
   completedTrail: LatLon[];
   routingMode: string;
   viewportAction: ViewportAction | null;
+  followBeacon: boolean;
+  onDisableFollow: () => void;
+  initialView?: { center: LatLon; zoom: number } | null;
+  onViewportChange?: (centerWgs: LatLon, zoom: number) => void;
   onMapClickPin: (wgs84: LatLon) => void;
   onMapClickAddWaypoint: (wgs84: LatLon) => void;
   onDragWaypoint: (id: string, wgs84: LatLon) => void;
@@ -33,7 +37,7 @@ interface MapCanvasProps {
 
 const LAYER_CONFIG: Record<
   MapLayerId,
-  { url: string; subdomains?: string[]; usesGCJ: boolean; maxNativeZoom: number; attribution: string }
+  { url: string; overlayUrl?: string; subdomains?: string[]; usesGCJ: boolean; maxNativeZoom: number; attribution: string }
 > = {
   amap_standard: {
     url: "https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
@@ -44,6 +48,7 @@ const LAYER_CONFIG: Record<
   },
   amap_satellite: {
     url: "https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}",
+    overlayUrl: "https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}",
     subdomains: ["1", "2", "3", "4"],
     usesGCJ: true,
     maxNativeZoom: 18,
@@ -70,6 +75,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   completedTrail,
   routingMode,
   viewportAction,
+  followBeacon,
+  onDisableFollow,
+  initialView,
+  onViewportChange,
   onMapClickPin,
   onMapClickAddWaypoint,
   onDragWaypoint,
@@ -80,8 +89,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const overlayTileLayerRef = useRef<L.TileLayer | null>(null);
   const pinMarkerRef = useRef<L.Marker | null>(null);
   const beaconMarkerRef = useRef<L.Marker | null>(null);
+  const beaconIconStateRef = useRef<{ heading: number; isPlaying: boolean } | null>(null);
   const wpMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const routeLineRef = useRef<L.Polyline | null>(null);
   const trailLineRef = useRef<L.Polyline | null>(null);
@@ -93,6 +104,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     activeMode,
     mapLayer,
     chinaAutoCorrect,
+    followBeacon,
+    onDisableFollow,
+    onViewportChange,
     onMapClickPin,
     onMapClickAddWaypoint,
     onDragWaypoint,
@@ -101,6 +115,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     activeMode,
     mapLayer,
     chinaAutoCorrect,
+    followBeacon,
+    onDisableFollow,
+    onViewportChange,
     onMapClickPin,
     onMapClickAddWaypoint,
     onDragWaypoint,
@@ -128,10 +145,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   // Initialize Leaflet map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
-    const initialDisplay = toDisplay({ latitude: 31.30412, longitude: 120.63132 });
+    const startCenter = initialView?.center ?? { latitude: 31.30412, longitude: 120.63132 };
+    const startZoom = initialView?.zoom ?? 15;
+    const initialDisplay = toDisplay(startCenter);
     const map = L.map(containerRef.current, {
       center: initialDisplay,
-      zoom: 15,
+      zoom: startZoom,
       minZoom: 3,
       maxZoom: 21,
       zoomControl: false,
@@ -155,6 +174,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     });
 
     map.on("movestart", () => setContextMenu(null));
+    map.on("dragstart", () => {
+      if (callbacksRef.current.followBeacon) {
+        callbacksRef.current.onDisableFollow();
+      }
+    });
+    map.on("moveend", () => {
+      callbacksRef.current.onViewportChange?.(fromDisplay(map.getCenter()), map.getZoom());
+    });
     mapRef.current = map;
 
     return () => {
@@ -169,6 +196,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (!map) return;
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+    if (overlayTileLayerRef.current) {
+      map.removeLayer(overlayTileLayerRef.current);
+      overlayTileLayerRef.current = null;
     }
     const cfg = LAYER_CONFIG[mapLayer];
     const layer = L.tileLayer(cfg.url, {
@@ -181,6 +213,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     });
     layer.addTo(map);
     tileLayerRef.current = layer;
+
+    if (cfg.overlayUrl) {
+      const overlay = L.tileLayer(cfg.overlayUrl, {
+        subdomains: cfg.subdomains || ["1", "2", "3", "4"],
+        minZoom: 3,
+        maxZoom: 21,
+        maxNativeZoom: cfg.maxNativeZoom,
+        keepBuffer: 4,
+        zIndex: 2,
+      });
+      overlay.addTo(map);
+      overlayTileLayerRef.current = overlay;
+    }
   }, [mapLayer]);
 
   // Sync Target Pin Marker
@@ -217,25 +262,39 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         map.removeLayer(beaconMarkerRef.current);
         beaconMarkerRef.current = null;
       }
+      beaconIconStateRef.current = null;
       return;
     }
     const pos = toDisplay(activeSimulated);
-    const headingArrow = isPlaying
-      ? `<div style="position:absolute;left:50%;top:2px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:10px solid #0a7aff;transform:translateX(-50%) rotate(${activeHeading}deg);transform-origin:50% 22px;"></div>`
-      : "";
-    const icon = L.divIcon({
-      className: "",
-      html: `<div class="locus-beacon-wrap"><div class="locus-beacon-pulse"></div>${headingArrow}<div class="locus-beacon-core"></div></div>`,
-      iconSize: [48, 48],
-      iconAnchor: [24, 24],
-    });
+    const roundedHeading = ((Math.round(activeHeading) % 360) + 360) % 360;
+    const buildIcon = () => {
+      const headingArrow = isPlaying
+        ? `<div style="position:absolute;left:50%;top:2px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:10px solid #0a7aff;transform:translateX(-50%) rotate(${roundedHeading}deg);transform-origin:50% 22px;"></div>`
+        : "";
+      return L.divIcon({
+        className: "",
+        html: `<div class="locus-beacon-wrap"><div class="locus-beacon-pulse"></div>${headingArrow}<div class="locus-beacon-core"></div></div>`,
+        iconSize: [48, 48],
+        iconAnchor: [24, 24],
+      });
+    };
+
     if (beaconMarkerRef.current) {
       beaconMarkerRef.current.setLatLng(pos);
-      beaconMarkerRef.current.setIcon(icon);
+      const prev = beaconIconStateRef.current;
+      if (!prev || prev.heading !== roundedHeading || prev.isPlaying !== isPlaying) {
+        beaconMarkerRef.current.setIcon(buildIcon());
+        beaconIconStateRef.current = { heading: roundedHeading, isPlaying };
+      }
     } else {
-      beaconMarkerRef.current = L.marker(pos, { icon, zIndexOffset: 500 }).addTo(map);
+      beaconMarkerRef.current = L.marker(pos, { icon: buildIcon(), zIndexOffset: 500 }).addTo(map);
+      beaconIconStateRef.current = { heading: roundedHeading, isPlaying };
     }
-  }, [activeSimulated, activeHeading, isPlaying, mapLayer, chinaAutoCorrect]);
+
+    if (followBeacon) {
+      map.panTo(pos, { animate: false });
+    }
+  }, [activeSimulated, activeHeading, isPlaying, mapLayer, chinaAutoCorrect, followBeacon]);
 
   // Sync Waypoints
   useEffect(() => {
@@ -293,16 +352,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   }, [resolvedPath, routingMode, mapLayer, chinaAutoCorrect]);
 
-  // Sync Completed Trail Polyline
+  // Sync Completed Trail Polyline (update in place to avoid 20Hz layer churn)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (trailLineRef.current) {
-      map.removeLayer(trailLineRef.current);
-      trailLineRef.current = null;
+    if (completedTrail.length < 2) {
+      if (trailLineRef.current) {
+        map.removeLayer(trailLineRef.current);
+        trailLineRef.current = null;
+      }
+      return;
     }
-    if (completedTrail.length >= 2) {
-      const latlngs = completedTrail.map((pt) => toDisplay(pt));
+    const latlngs = completedTrail.map((pt) => toDisplay(pt));
+    if (trailLineRef.current) {
+      trailLineRef.current.setLatLngs(latlngs);
+    } else {
       trailLineRef.current = L.polyline(latlngs, {
         color: "#29b870",
         weight: 5.5,
