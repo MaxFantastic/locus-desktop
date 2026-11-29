@@ -11,26 +11,60 @@ import {
 
 let cachedBaseUrl: string | null = null;
 
+interface BackendHttpResponse {
+  status: number;
+  body: string;
+}
+
+function isTauriRuntime(): boolean {
+  return Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+}
+
 export async function getBackendBaseUrl(): Promise<string> {
   if (cachedBaseUrl) return cachedBaseUrl;
-  const tauriInternals = (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-  if (tauriInternals) {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const url = await invoke<string>("get_backend_url");
-      if (url) {
-        cachedBaseUrl = url;
-        return url;
-      }
-    } catch {
-      // Fallback below
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const url = await invoke<string>("get_backend_url");
+    if (url) {
+      cachedBaseUrl = url;
+      return url;
     }
   }
-  cachedBaseUrl = "http://127.0.0.1:18923";
-  return cachedBaseUrl;
+  return "http://127.0.0.1:18923";
+}
+
+function parseErrorDetail(rawBody: string, status: number): string {
+  let message = `请求失败 (${status})`;
+  try {
+    const data = JSON.parse(rawBody);
+    if (data?.detail) message = String(data.detail);
+  } catch {
+    if (rawBody.trim()) message = `${message}: ${rawBody.trim().slice(0, 160)}`;
+  }
+  return message;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const method = (options?.method || "GET").toUpperCase();
+    const body = typeof options?.body === "string" ? options.body : null;
+    let resp: BackendHttpResponse;
+    try {
+      resp = await invoke<BackendHttpResponse>("backend_request", {
+        method,
+        path,
+        body,
+      });
+    } catch (err) {
+      throw new Error(typeof err === "string" ? err : (err as Error)?.message || "本地后端通信失败");
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(parseErrorDetail(resp.body, resp.status));
+    }
+    return JSON.parse(resp.body) as T;
+  }
+
   const base = await getBackendBaseUrl();
   const res = await fetch(`${base}${path}`, {
     ...options,
@@ -39,15 +73,17 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       ...(options?.headers || {}),
     },
   });
+  if (res.ok) {
+    cachedBaseUrl = base;
+  }
   if (!res.ok) {
-    let message = `请求失败 (${res.status})`;
+    let rawBody = "";
     try {
-      const data = await res.json();
-      if (data?.detail) message = String(data.detail);
+      rawBody = await res.text();
     } catch {
       // ignore
     }
-    throw new Error(message);
+    throw new Error(parseErrorDetail(rawBody, res.status));
   }
   return (await res.json()) as T;
 }

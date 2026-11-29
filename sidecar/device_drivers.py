@@ -144,6 +144,7 @@ class DeviceManager:
         self._tunneld_proc: Optional[subprocess.Popen[bytes]] = None
         self._tunneld_stderr_lines: Deque[str] = deque(maxlen=40)
         self._last_discovery_error: Optional[str] = None
+        self._last_pair_prompt_ts: Dict[str, float] = {}
         self._active_userspace_tunnel: Any = None
         self._wireless_cache_ts: float = 0.0
         self._wireless_cache_devices: List[Dict[str, Any]] = []
@@ -621,8 +622,12 @@ class DeviceManager:
                     rsdPort=port,
                 )
             else:
+                is_paired = usb_dev.get("paired", True)
                 ios_ver = _parse_ios_version(usb_dev["osVersion"])
-                if transport == "wifi" and norm in rp_records_by_norm and userspace_ok:
+                if not is_paired:
+                    backend = "pymobiledevice3_rsd" if ios_ver[0] >= 17 else "pymobiledevice3_legacy"
+                    state = "available"
+                elif transport == "wifi" and norm in rp_records_by_norm and userspace_ok:
                     backend = "pymobiledevice3_remotepairing"
                     state = "connected"
                 elif ios_ver >= (17, 4) and userspace_ok:
@@ -799,7 +804,12 @@ class DeviceManager:
             return []
         try:
             devices = self._run_async(self._list_usbmux_devices_async(), timeout=10.0)
-            self._last_discovery_error = None
+            if any((d.get("transport") == "usb" and d.get("paired") is False) for d in devices):
+                self._last_discovery_error = (
+                    "已检测到 USB 连接的 iPhone，请解锁手机并在屏幕上点击「信任此电脑」后输入锁屏密码，信任后会自动连接。"
+                )
+            else:
+                self._last_discovery_error = None
             return devices
         except Exception as exc:
             self._last_discovery_error = str(exc)
@@ -828,6 +838,7 @@ class DeviceManager:
             model = "iPhone"
             os_ver = "17+"
             dev_mode: Optional[bool] = None
+            is_paired = False
             conn_type = getattr(mux_dev, "connection_type", None)
             lockdown = None
             try:
@@ -835,6 +846,25 @@ class DeviceManager:
                 if conn_type:
                     kwargs["connection_type"] = conn_type
                 lockdown = await _maybe_await(create_using_usbmux(**kwargs))
+                if hasattr(lockdown, "validate_pairing"):
+                    try:
+                        is_paired = bool(await _maybe_await(lockdown.validate_pairing()))
+                    except Exception:
+                        is_paired = False
+                else:
+                    is_paired = True
+
+                if is_usb and not is_paired and hasattr(lockdown, "pair"):
+                    now_mono = time.monotonic()
+                    last_prompt = self._last_pair_prompt_ts.get(udid, 0.0)
+                    if (now_mono - last_prompt) >= 10.0:
+                        self._last_pair_prompt_ts[udid] = now_mono
+                        try:
+                            await _maybe_await(lockdown.pair(timeout=0))
+                            is_paired = bool(await _maybe_await(lockdown.validate_pairing()))
+                        except Exception:
+                            pass
+
                 vals = getattr(lockdown, "all_values", None) or {}
                 name = vals.get("DeviceName") or name
                 model = vals.get("ProductType") or model
@@ -862,6 +892,7 @@ class DeviceManager:
                     "osVersion": os_ver,
                     "transport": "usb" if is_usb else "wifi",
                     "developerModeEnabled": dev_mode,
+                    "paired": is_paired,
                 }
             )
         return out
@@ -888,7 +919,7 @@ class DeviceManager:
                     self._active_userspace_tunnel = None
                 tunnel = tunnel_cls(
                     serial=dev.udid,
-                    autopair=False,
+                    autopair=not remotepairing,
                     remotepairing_fallback=False,
                     remotepairing=remotepairing,
                 )

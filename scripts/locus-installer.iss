@@ -19,8 +19,7 @@ DisableDirPage=no
 DisableProgramGroupPage=no
 DisableReadyPage=no
 DisableFinishedPage=no
-PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\src-tauri\icons\icon.ico
@@ -36,7 +35,7 @@ CloseApplicationsFilter=*.exe
 RestartApplications=no
 VersionInfoVersion=1.0.0.0
 VersionInfoProductName={#MyAppName}
-VersionInfoDescription={#MyAppDisplayName} 安装程序
+VersionInfoDescription={#MyAppDisplayName} 全能安装包
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "compiler:Default.isl"
@@ -49,15 +48,6 @@ UninstallAppFullTitle=卸载 %1
 InformationTitle=信息
 ConfirmTitle=确认
 ErrorTitle=错误
-
-PrivilegesRequiredOverrideTitle=选择安装模式
-PrivilegesRequiredOverrideInstruction=选择安装模式
-PrivilegesRequiredOverrideText1=%1 可以为所有用户安装（需要管理员权限），或者仅为您自己安装。
-PrivilegesRequiredOverrideText2=%1 可以仅为您自己安装，或者为所有用户安装（需要管理员权限）。
-PrivilegesRequiredOverrideAllUsers=为所有用户安装(&A)
-PrivilegesRequiredOverrideAllUsersRecommended=为所有用户安装(&A)（推荐）
-PrivilegesRequiredOverrideCurrentUser=仅为我安装(&M)
-PrivilegesRequiredOverrideCurrentUserRecommended=仅为我安装(&M)（推荐）
 
 ExitSetupTitle=退出安装
 ExitSetupMessage=安装尚未完成。如果现在退出，程序将不会被安装。%n%n您可以稍后再次运行安装程序以完成安装。%n%n确定要退出安装吗？
@@ -80,7 +70,7 @@ BrowseDialogLabel=请在下方列表中选择一个文件夹，然后点击“�
 NewFolderName=新建文件夹
 
 WelcomeLabel1=欢迎使用 [name] 安装向导
-WelcomeLabel2=本程序将在您的计算机上安装 [name/ver]。%n%n建议您在继续之前关闭所有其他正在运行的 Locus 窗口。
+WelcomeLabel2=本程序将在您的计算机上安装 [name/ver]。%n%n安装包已内置 Apple USB 驱动、Bonjour 服务、运行库与防火墙放行配置，安装完成后即可直接使用。%n%n建议您在继续之前关闭其他正在运行的 Locus 窗口。
 
 WizardSelectDir=选择目标位置
 SelectDirDesc=您希望将 [name] 安装在何处？
@@ -99,7 +89,7 @@ DirDoesntExist=文件夹：%n%n%1%n%n尚不存在。是否立即创建该文件�
 
 WizardSelectTasks=选择附加任务
 SelectTasksDesc=要执行哪些附加任务？
-SelectTasksLabel2=请选择在安装 [name] 时希望执行的附加任务，然后点击“下一步”。
+SelectTasksLabel2=请选择在安装 [name] 时希望执行的附加任务和环境配置（建议保持默认勾选），然后点击“下一步”。
 
 WizardSelectProgramGroup=选择开始菜单文件夹
 SelectStartMenuFolderDesc=应在何处放置程序的快捷方式？
@@ -123,11 +113,11 @@ CloseApplications=自动关闭这些应用程序(&A)
 DontCloseApplications=不关闭应用程序(&D)
 
 WizardInstalling=正在安装
-InstallingLabel=正在您的计算机上安装 [name]，请稍候...
+InstallingLabel=正在您的计算机上安装 [name] 并自动配置运行环境，请稍候...
 
 FinishedHeadingLabel=[name] 安装向导已完成
 FinishedLabelNoIcons=安装程序已成功在您的计算机上安装了 [name]。
-FinishedLabel=安装程序已成功在您的计算机上安装了 [name]。您可以通过创建的快捷方式启动该程序。
+FinishedLabel=安装程序已成功在您的计算机上安装了 [name]。首次用数据线连接 iPhone 时，请在手机屏幕上点击“信任此电脑”。
 ClickFinish=点击“完成”退出安装向导。
 
 StatusClosingApplications=正在关闭应用程序...
@@ -136,7 +126,7 @@ StatusExtractFiles=正在解压缩文件...
 StatusCreateIcons=正在创建快捷方式...
 StatusCreateRegistryEntries=正在写入注册表项...
 StatusSavingUninstall=正在保存卸载信息...
-StatusRunProgram=正在完成安装...
+StatusRunProgram=正在完成安装与环境配置...
 StatusRollback=正在回滚更改...
 
 ConfirmUninstall=确定要彻底卸载 %1 及其所有组件吗？
@@ -154,10 +144,17 @@ LaunchProgram=立即运行 %1
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "installdrivers"; Description: "安装 Apple USB 驱动与 Bonjour 无线发现服务（缺失时自动安装）"; GroupDescription: "环境与系统配置："
+Name: "installruntimes"; Description: "补齐 Visual C++ 与 WebView2 运行时（缺失时自动安装）"; GroupDescription: "环境与系统配置："
+Name: "firewallrule"; Description: "自动添加 Windows 防火墙放行规则（支持局域网 Wi-Fi 配对）"; GroupDescription: "环境与系统配置："
 
 [Files]
 Source: "..\src-tauri\target\x86_64-pc-windows-msvc\release\locus-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src-tauri\binaries\locus-backend-x86_64-pc-windows-msvc.exe"; DestDir: "{app}"; DestName: "{#MySidecarExeName}"; Flags: ignoreversion
+Source: "redist\AppleMobileDeviceSupport64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: installdrivers; Check: NeedsAppleMobileDeviceSupport
+Source: "redist\Bonjour64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: installdrivers; Check: NeedsBonjour
+Source: "redist\VC_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: installruntimes; Check: NeedsVCppRedist
+Source: "redist\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: installruntimes; Check: NeedsWebView2
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "{#MyAppDisplayName}"
@@ -165,9 +162,61 @@ Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "{#MyAppDisplayName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "正在安装 Visual C++ 运行库..."; Flags: runhidden waituntilterminated; Tasks: installruntimes; Check: NeedsVCppRedist
+Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "正在安装 WebView2 运行时..."; Flags: runhidden waituntilterminated; Tasks: installruntimes; Check: NeedsWebView2
+Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\AppleMobileDeviceSupport64.msi"" /qn /norestart"; StatusMsg: "正在安装 Apple Mobile Device USB 驱动与支持服务..."; Flags: runhidden waituntilterminated; Tasks: installdrivers; Check: NeedsAppleMobileDeviceSupport
+Filename: "cmd.exe"; Parameters: "/C sc config ""Apple Mobile Device Service"" start= auto & net start ""Apple Mobile Device Service"""; StatusMsg: "正在启动 Apple Mobile Device 服务..."; Flags: runhidden waituntilterminated; Tasks: installdrivers
+Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\Bonjour64.msi"" /qn /norestart"; StatusMsg: "正在安装 Apple Bonjour 局域网发现服务..."; Flags: runhidden waituntilterminated; Tasks: installdrivers; Check: NeedsBonjour
+Filename: "cmd.exe"; Parameters: "/C sc config ""Bonjour Service"" start= auto & net start ""Bonjour Service"""; StatusMsg: "正在启动 Bonjour 服务..."; Flags: runhidden waituntilterminated; Tasks: installdrivers
+Filename: "cmd.exe"; Parameters: "/C netsh advfirewall firewall delete rule name=""Locus Backend"" & netsh advfirewall firewall add rule name=""Locus Backend"" dir=in action=allow program=""{app}\{#MySidecarExeName}"" enable=yes profile=private,domain"; StatusMsg: "正在配置 Windows 防火墙放行规则..."; Flags: runhidden waituntilterminated; Tasks: firewallrule
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Locus Backend"""; Flags: runhidden; RunOnceId: "RemoveFirewallRule"
 
 [Code]
+function NeedsAppleMobileDeviceSupport(): Boolean;
+begin
+  Result := not RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\Apple Mobile Device Service');
+end;
+
+function NeedsBonjour(): Boolean;
+begin
+  Result := not RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\Bonjour Service');
+end;
+
+function NeedsVCppRedist(): Boolean;
+var
+  Installed, Minor: Cardinal;
+begin
+  Result := True;
+  if RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) and (Installed = 1) then
+  begin
+    if RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Minor', Minor) and (Minor >= 30) then
+      Result := False;
+  end;
+end;
+
+function NeedsWebView2(): Boolean;
+var
+  Version: String;
+begin
+  Result := True;
+  if RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) then
+  begin
+    if (Version <> '') and (Version <> '0.0.0.0') then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+  if RegQueryStringValue(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) then
+  begin
+    if (Version <> '') and (Version <> '0.0.0.0') then
+      Result := False;
+  end;
+end;
+
 procedure StopRunningLocus();
 var
   ResultCode: Integer;
