@@ -64,6 +64,8 @@ def main() -> None:
         "wsproto",
         "--collect-all",
         "zeroconf",
+        "--collect-data",
+        "pykdebugparser",
         "--hidden-import",
         "pymobiledevice3.__main__",
         "--hidden-import",
