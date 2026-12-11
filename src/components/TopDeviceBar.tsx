@@ -102,7 +102,7 @@ export const TopDeviceBar: React.FC<TopDeviceBarProps> = ({
         </select>
       </div>
 
-      <button className="btn btn-subtle" style={{ borderRadius: "50%", width: 28, height: 28, padding: 0 }} onClick={onRefresh} title="刷新设备列表（含无线扫描）">
+      <button className="btn btn-subtle" style={{ borderRadius: "50%", width: 28, height: 28, padding: 0 }} onClick={onRefresh} title="刷新设备列表（含无线扫描）" aria-label="刷新设备列表（含无线扫描）">
         <RefreshCw size={13} className={isRefreshing ? "spin" : ""} />
       </button>
 
@@ -139,7 +139,7 @@ export const TopDeviceBar: React.FC<TopDeviceBarProps> = ({
               padding: "4px 9px",
               borderRadius: 999,
               background: "rgba(10, 122, 255, 0.14)",
-              color: "var(--accent-primary)",
+              color: "var(--accent-text)",
               display: "flex",
               alignItems: "center",
               gap: 5,
@@ -155,7 +155,7 @@ export const TopDeviceBar: React.FC<TopDeviceBarProps> = ({
         </>
       )}
 
-      <button className="btn btn-subtle" style={{ borderRadius: "50%", width: 28, height: 28, padding: 0 }} onClick={onOpenGuide} title="Windows & iPhone 连接指南">
+      <button className="btn btn-subtle" style={{ borderRadius: "50%", width: 28, height: 28, padding: 0 }} onClick={onOpenGuide} title="Windows & iPhone 连接指南" aria-label="Windows & iPhone 连接指南">
         <HelpCircle size={14} />
       </button>
     </div>

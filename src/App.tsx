@@ -643,6 +643,7 @@ export const App: React.FC = () => {
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
 
       if (e.code === "Space" && waypoints.length >= 2 && (activeMode === "route" || playbackState !== "idle")) {
+        if (tag === "BUTTON" || target?.closest("button")) return;
         e.preventDefault();
         if (playbackState === "playing") setPlaybackState("paused");
         else startPlayback();
@@ -1096,9 +1097,9 @@ export const App: React.FC = () => {
                 fontSize: 12,
               }}
             >
-              <AlertTriangle size={15} color="var(--accent-red)" style={{ flexShrink: 0 }} />
+              <AlertTriangle size={15} color="var(--accent-red-text)" style={{ flexShrink: 0 }} />
               <span style={{ flex: 1 }}>{errorMsg}</span>
-              <button className="btn" style={{ padding: 3, background: "transparent", color: "var(--text-secondary)" }} onClick={() => setErrorMsg(null)}>
+              <button className="btn" style={{ padding: 4, minWidth: 26, minHeight: 26, background: "transparent", color: "var(--text-secondary)" }} aria-label="关闭错误提示" onClick={() => setErrorMsg(null)}>
                 <X size={13} />
               </button>
             </div>
@@ -1117,7 +1118,7 @@ export const App: React.FC = () => {
                 fontWeight: 500,
               }}
             >
-              <CheckCircle2 size={14} color="var(--accent-green)" />
+              <CheckCircle2 size={14} color="var(--accent-green-text)" />
               {toastMsg}
             </div>
           )}

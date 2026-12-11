@@ -72,7 +72,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                     fontSize: 11.5,
                     fontWeight: 600,
                     background: "rgba(10, 122, 255, 0.14)",
-                    color: "var(--accent-primary)",
+                    color: "var(--accent-text)",
                   }}
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -126,7 +126,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
                         <button className="btn btn-subtle" style={{ fontSize: 10.5, padding: "3px 7px" }} onClick={() => onDuplicateRoute(route)} title="复制路线">
                           副本
                         </button>
-                        <button className="btn btn-subtle" style={{ padding: "4px 6px", color: "var(--accent-red)" }} onClick={() => onDeleteRoute(route.id)} title="删除路线">
+                        <button className="btn btn-subtle" style={{ padding: "4px 6px", color: "var(--accent-red-text)" }} onClick={() => onDeleteRoute(route.id)} title="删除路线" aria-label="删除路线">
                           <Trash2 size={12} />
                         </button>
                       </div>
@@ -172,7 +172,7 @@ export const LibraryPanel: React.FC<LibraryPanelProps> = ({
         ) : (
           pins.map((pin) => (
             <div key={pin.id} className="inner-card" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <MapPin size={18} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
+              <MapPin size={18} color="var(--accent-text)" style={{ flexShrink: 0 }} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{pin.name}</div>
                 {pin.subtitle && <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>{pin.subtitle}</div>}

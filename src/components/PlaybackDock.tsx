@@ -85,6 +85,7 @@ export const PlaybackDock: React.FC<PlaybackDockProps> = ({
           flexShrink: 0,
         }}
         title={playbackState === "playing" ? "暂停模拟 (空格)" : "开始/继续轨迹模拟 (空格)"}
+        aria-label={playbackState === "playing" ? "暂停模拟 (空格)" : "开始/继续轨迹模拟 (空格)"}
       >
         {playbackState === "playing" ? <Pause size={15} fill="#fff" /> : <Play size={15} fill="#fff" />}
       </button>
@@ -95,13 +96,14 @@ export const PlaybackDock: React.FC<PlaybackDockProps> = ({
         disabled={playbackState === "idle"}
         onClick={onStop}
         title="停止模拟并重置进度"
+        aria-label="停止模拟并重置进度"
       >
         <Square size={11} fill="currentColor" />
       </button>
 
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 10.5, gap: 8 }}>
-          <span style={{ fontWeight: 600, color: playbackState === "playing" ? "var(--accent-primary)" : "var(--text-secondary)", whiteSpace: "nowrap" }}>
+          <span style={{ fontWeight: 600, color: playbackState === "playing" ? "var(--accent-text)" : "var(--text-secondary)", whiteSpace: "nowrap" }}>
             {statusLabel}
           </span>
           <span className="mono" style={{ color: "var(--text-secondary)", whiteSpace: "nowrap" }}>
@@ -125,7 +127,7 @@ export const PlaybackDock: React.FC<PlaybackDockProps> = ({
       <div style={{ width: 1, height: 28, background: "var(--inner-card-border)" }} />
 
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3, flexShrink: 0 }}>
-        <span className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: "var(--accent-primary)" }}>
+        <span className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: "var(--accent-text)" }}>
           {(playbackState === "playing" ? effectiveSpeedMps : speedMps).toFixed(1)} m/s
         </span>
         <button

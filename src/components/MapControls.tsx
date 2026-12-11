@@ -67,7 +67,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
                   fontSize: 12,
                   fontWeight: active ? 600 : 400,
                   background: active ? "rgba(10, 122, 255, 0.14)" : "transparent",
-                  color: active ? "var(--accent-primary)" : "var(--text-primary)",
+                  color: active ? "var(--accent-text)" : "var(--text-primary)",
                 }}
               >
                 <span>{layer.label}</span>
@@ -94,6 +94,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
           style={{ width: 40, height: 36, background: "transparent", color: "var(--text-primary)" }}
           onClick={() => setOpenLayerMenu((v) => !v)}
           title="切换地图图层"
+          aria-label="切换地图图层"
         >
           <Layers size={15} />
         </button>
@@ -103,6 +104,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
           style={{ width: 40, height: 34, background: "transparent", color: "var(--text-primary)" }}
           onClick={onZoomIn}
           title="放大地图"
+          aria-label="放大地图"
         >
           <Plus size={15} />
         </button>
@@ -112,6 +114,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
           style={{ width: 40, height: 34, background: "transparent", color: "var(--text-primary)" }}
           onClick={onZoomOut}
           title="缩小地图"
+          aria-label="缩小地图"
         >
           <Minus size={15} />
         </button>
@@ -121,6 +124,7 @@ export const MapControls: React.FC<MapControlsProps> = ({
           style={{ width: 40, height: 36, background: "transparent", color: "var(--text-primary)" }}
           onClick={onFitRouteOrPin}
           title="居中显示标点或轨迹"
+          aria-label="居中显示标点或轨迹"
         >
           <Crosshair size={15} />
         </button>
@@ -131,10 +135,11 @@ export const MapControls: React.FC<MapControlsProps> = ({
             width: 40,
             height: 36,
             background: followBeacon ? "rgba(10, 122, 255, 0.14)" : "transparent",
-            color: followBeacon ? "var(--accent-primary)" : "var(--text-primary)",
+            color: followBeacon ? "var(--accent-text)" : "var(--text-primary)",
           }}
           onClick={onToggleFollowBeacon}
           title={followBeacon ? "视角自动跟随中（点击关闭）" : "开启视角自动跟随定位点"}
+          aria-label={followBeacon ? "视角自动跟随中（点击关闭）" : "开启视角自动跟随定位点"}
         >
           <LocateFixed size={15} />
         </button>

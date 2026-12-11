@@ -170,7 +170,7 @@ export const PinModePanel: React.FC<PinModePanelProps> = ({
                     padding: "3px 7px",
                     borderRadius: 999,
                     background: nudgeStepMeters === step ? "rgba(10, 122, 255, 0.18)" : "var(--inner-card-bg)",
-                    color: nudgeStepMeters === step ? "var(--accent-primary)" : "var(--text-secondary)",
+                    color: nudgeStepMeters === step ? "var(--accent-text)" : "var(--text-secondary)",
                     fontWeight: 600,
                   }}
                 >
@@ -232,7 +232,7 @@ export const PinModePanel: React.FC<PinModePanelProps> = ({
                   justifyContent: "center",
                   fontSize: 10.5,
                   fontWeight: 700,
-                  color: "var(--accent-primary)",
+                  color: "var(--accent-text)",
                 }}
               >
                 N
@@ -263,6 +263,7 @@ export const PinModePanel: React.FC<PinModePanelProps> = ({
           disabled={!selectedPin}
           onClick={onOpenFavoriteModal}
           title="收藏此坐标"
+          aria-label="收藏此坐标"
         >
           <Star size={15} color="#eab308" fill="#eab308" />
         </button>

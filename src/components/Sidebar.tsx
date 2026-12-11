@@ -62,7 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               padding: "3px 8px",
               borderRadius: 999,
               background: "rgba(41, 184, 112, 0.14)",
-              color: "var(--accent-green)",
+              color: "var(--accent-green-text)",
               display: "inline-flex",
               alignItems: "center",
               gap: 4,
@@ -77,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           style={{ width: 28, height: 28, borderRadius: "50%", padding: 0 }}
           onClick={onCollapse}
           title="收起控制台"
+          aria-label="收起控制台"
         >
           <PanelLeftClose size={14} />
         </button>

@@ -88,7 +88,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
         <div className="inner-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)" }}>路径规划</span>
-            {isResolvingRoute && <span style={{ fontSize: 10.5, color: "var(--accent-primary)" }}>贴路规划中...</span>}
+            {isResolvingRoute && <span style={{ fontSize: 10.5, color: "var(--accent-text)" }}>贴路规划中...</span>}
           </div>
 
           <div className="segmented">
@@ -123,7 +123,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
         <div className="inner-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)" }}>移动速度</span>
-            <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: "var(--accent-primary)" }}>
+            <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: "var(--accent-text)" }}>
               {speedMps.toFixed(1)} m/s · {(speedMps * 3.6).toFixed(1)} km/h
             </span>
           </div>
@@ -143,7 +143,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
                     fontWeight: selected ? 600 : 500,
                     background: selected ? "rgba(10, 122, 255, 0.16)" : "var(--inner-card-bg)",
                     border: selected ? "1px solid rgba(10, 122, 255, 0.5)" : "1px solid transparent",
-                    color: selected ? "var(--accent-primary)" : "var(--text-primary)",
+                    color: selected ? "var(--accent-text)" : "var(--text-primary)",
                   }}
                 >
                   {preset.name}
@@ -202,14 +202,15 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
                     padding: "4px 8px",
                     borderRadius: 999,
                     background: loopCount === 0 ? "rgba(10, 122, 255, 0.16)" : "var(--inner-card-bg)",
-                    color: loopCount === 0 ? "var(--accent-primary)" : "var(--text-secondary)",
+                    color: loopCount === 0 ? "var(--accent-text)" : "var(--text-secondary)",
                   }}
                 >
                   无限
                 </button>
                 <button
                   className="btn btn-subtle"
-                  style={{ width: 22, height: 22, padding: 0 }}
+                  style={{ width: 24, height: 24, padding: 0 }}
+                  aria-label="减少循环次数"
                   onClick={() => onChangeLoopCount(Math.max(0, loopCount - 1))}
                 >
                   <Minus size={11} />
@@ -219,6 +220,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
                   min={0}
                   max={999}
                   value={loopCount}
+                  aria-label="循环次数"
                   onChange={(e) => {
                     const n = Number(e.target.value);
                     onChangeLoopCount(Number.isFinite(n) ? Math.min(999, Math.max(0, Math.round(n))) : 0);
@@ -228,7 +230,8 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
                 />
                 <button
                   className="btn btn-subtle"
-                  style={{ width: 22, height: 22, padding: 0 }}
+                  style={{ width: 24, height: 24, padding: 0 }}
+                  aria-label="增加循环次数"
                   onClick={() => onChangeLoopCount(Math.min(999, loopCount + 1))}
                 >
                   <Plus size={11} />
@@ -262,7 +265,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
                 style={{
                   fontSize: 10.5,
                   fontWeight: 600,
-                  color: hasFiniteMultiLoop ? "var(--accent-primary)" : "var(--text-secondary)",
+                  color: hasFiniteMultiLoop ? "var(--accent-text)" : "var(--text-secondary)",
                 }}
               >
                 {hasFiniteMultiLoop
@@ -349,7 +352,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
                     padding: "5px 8px",
                     borderRadius: 8,
                     background: "rgba(41, 184, 112, 0.12)",
-                    color: "var(--accent-green)",
+                    color: "var(--accent-green-text)",
                     fontSize: 11,
                     fontWeight: 600,
                   }}
@@ -370,7 +373,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
                 fontSize: 11,
                 padding: "6px 4px",
                 background: closeLoop ? "rgba(41, 184, 112, 0.16)" : undefined,
-                color: closeLoop ? "var(--accent-green)" : undefined,
+                color: closeLoop ? "var(--accent-green-text)" : undefined,
                 borderColor: closeLoop ? "rgba(41, 184, 112, 0.45)" : undefined,
               }}
             >
@@ -384,7 +387,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
             </button>
             <button
               className="btn btn-subtle"
-              style={{ fontSize: 11, padding: "6px 4px", color: waypoints.length ? "var(--accent-red)" : undefined }}
+              style={{ fontSize: 11, padding: "6px 4px", color: waypoints.length ? "var(--accent-red-text)" : undefined }}
               disabled={waypoints.length === 0}
               onClick={onClearWaypoints}
             >
@@ -412,6 +415,7 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
               style={{ width: 40, borderRadius: 10, padding: 0 }}
               onClick={onStopPlayback}
               title="停止模拟并重置进度"
+              aria-label="停止模拟并重置进度"
             >
               <Square size={13} fill="#ffffff" />
             </button>
@@ -419,10 +423,11 @@ export const RouteModePanel: React.FC<RouteModePanelProps> = ({
         )}
         <button
           className="btn btn-subtle"
-          style={{ width: 40, padding: 0, color: waypoints.length >= 2 ? "var(--accent-primary)" : undefined }}
+          style={{ width: 40, padding: 0, color: waypoints.length >= 2 ? "var(--accent-text)" : undefined }}
           disabled={waypoints.length < 2}
           onClick={onOpenSaveRouteModal}
           title="保存当前路线"
+          aria-label="保存当前路线"
         >
           <Bookmark size={15} />
         </button>

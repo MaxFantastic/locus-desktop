@@ -25,14 +25,36 @@ export const SaveRouteModal: React.FC<{
   const [name, setName] = useState("");
   const [notes, setNotes] = useState("");
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
     <div style={overlayStyle} onClick={onClose}>
-      <div className="glass-surface" style={{ width: 380, borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 14 }} onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-surface"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="save-route-modal-title"
+        style={{ width: 380, borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 14 }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
-            <Bookmark size={18} color="var(--accent-primary)" /> 保存当前轨迹
+          <div id="save-route-modal-title" style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
+            <Bookmark size={18} color="var(--accent-text)" /> 保存当前轨迹
           </div>
-          <button className="btn" style={{ padding: 4, background: "transparent", color: "var(--text-secondary)" }} onClick={onClose}><X size={15} /></button>
+          <button
+            className="btn"
+            style={{ padding: 4, minWidth: 28, minHeight: 28, background: "transparent", color: "var(--text-secondary)" }}
+            aria-label="关闭"
+            onClick={onClose}
+          >
+            <X size={15} />
+          </button>
         </div>
         <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
           {waypointCount} 个途经点 · 总规划里程 {formatDistance(totalDistance)}
@@ -71,14 +93,36 @@ export const SavePinModal: React.FC<{
   const [name, setName] = useState("");
   const [subtitle, setSubtitle] = useState("");
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
     <div style={overlayStyle} onClick={onClose}>
-      <div className="glass-surface" style={{ width: 360, borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 14 }} onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-surface"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="save-pin-modal-title"
+        style={{ width: 360, borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 14 }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
+          <div id="save-pin-modal-title" style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
             <Star size={18} color="#eab308" fill="#eab308" /> 收藏当前坐标
           </div>
-          <button className="btn" style={{ padding: 4, background: "transparent", color: "var(--text-secondary)" }} onClick={onClose}><X size={15} /></button>
+          <button
+            className="btn"
+            style={{ padding: 4, minWidth: 28, minHeight: 28, background: "transparent", color: "var(--text-secondary)" }}
+            aria-label="关闭"
+            onClick={onClose}
+          >
+            <X size={15} />
+          </button>
         </div>
         <div className="mono" style={{ fontSize: 11, color: "var(--text-secondary)" }}>WGS-84: {coordText}</div>
         <div>
@@ -136,14 +180,36 @@ export const SetupGuideModal: React.FC<{
     },
   ];
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
     <div style={overlayStyle} onClick={onClose}>
-      <div className="glass-surface" style={{ width: 500, borderRadius: 16, padding: 22, display: "flex", flexDirection: "column", gap: 14 }} onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-surface"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="setup-guide-modal-title"
+        style={{ width: 500, borderRadius: 16, padding: 22, display: "flex", flexDirection: "column", gap: 14 }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
-            <HelpCircle size={19} color="var(--accent-primary)" /> Windows & Mac iPhone 连接指南
+          <div id="setup-guide-modal-title" style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
+            <HelpCircle size={19} color="var(--accent-text)" /> Windows & Mac iPhone 连接指南
           </div>
-          <button className="btn" style={{ padding: 4, background: "transparent", color: "var(--text-secondary)" }} onClick={onClose}><X size={15} /></button>
+          <button
+            className="btn"
+            style={{ padding: 4, minWidth: 28, minHeight: 28, background: "transparent", color: "var(--text-secondary)" }}
+            aria-label="关闭"
+            onClick={onClose}
+          >
+            <X size={15} />
+          </button>
         </div>
 
         {environment && (
@@ -262,18 +328,34 @@ export const WirelessModal: React.FC<{
     onClose();
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") void handleClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   return (
     <div style={overlayStyle} onClick={() => void handleClose()}>
       <div
-        className="glass-surface"
+        className="modal-surface"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wireless-modal-title"
         style={{ width: 520, maxHeight: "86vh", overflowY: "auto", borderRadius: 16, padding: 20, display: "flex", flexDirection: "column", gap: 13 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
-            <Wifi size={18} color="var(--accent-primary)" /> Wi-Fi 无线连接与 RemotePairing 配对
+          <div id="wireless-modal-title" style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
+            <Wifi size={18} color="var(--accent-text)" /> Wi-Fi 无线连接与 RemotePairing 配对
           </div>
-          <button className="btn" style={{ padding: 4, background: "transparent", color: "var(--text-secondary)" }} onClick={() => void handleClose()}>
+          <button
+            className="btn"
+            style={{ padding: 4, minWidth: 28, minHeight: 28, background: "transparent", color: "var(--text-secondary)" }}
+            aria-label="关闭"
+            onClick={() => void handleClose()}
+          >
             <X size={15} />
           </button>
         </div>
@@ -283,13 +365,13 @@ export const WirelessModal: React.FC<{
         </div>
 
         {okMsg && (
-          <div className="inner-card" style={{ borderColor: "rgba(41, 184, 112, 0.45)", background: "rgba(41, 184, 112, 0.1)", color: "#15803d", fontSize: 12, flexDirection: "row", alignItems: "center", gap: 7 }}>
+          <div className="inner-card" style={{ borderColor: "rgba(41, 184, 112, 0.45)", background: "rgba(41, 184, 112, 0.1)", color: "var(--accent-green-text)", fontSize: 12, flexDirection: "row", alignItems: "center", gap: 7 }}>
             <CheckCircle2 size={15} />
             <span>{okMsg}</span>
           </div>
         )}
         {errMsg && (
-          <div className="inner-card" style={{ borderColor: "rgba(230, 71, 77, 0.5)", background: "rgba(230, 71, 77, 0.1)", color: "var(--accent-red)", fontSize: 12 }}>
+          <div className="inner-card" style={{ borderColor: "rgba(230, 71, 77, 0.5)", background: "rgba(230, 71, 77, 0.1)", color: "var(--accent-red-text)", fontSize: 12 }}>
             {errMsg}
           </div>
         )}
@@ -298,9 +380,9 @@ export const WirelessModal: React.FC<{
         <div className="inner-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
-              <Usb size={14} color="var(--accent-primary)" /> 方式一（推荐）：通过 USB 一键开启无线配对
+              <Usb size={14} color="var(--accent-text)" /> 方式一（推荐）：通过 USB 一键开启无线配对
             </div>
-            <span style={{ fontSize: 10.5, padding: "2px 7px", borderRadius: 999, background: "rgba(10, 122, 255, 0.12)", color: "var(--accent-primary)", fontWeight: 600 }}>
+            <span style={{ fontSize: 10.5, padding: "2px 7px", borderRadius: 999, background: "rgba(10, 122, 255, 0.12)", color: "var(--accent-text)", fontWeight: 600 }}>
               免输配对码
             </span>
           </div>
@@ -340,10 +422,10 @@ export const WirelessModal: React.FC<{
         <div className="inner-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
-              <Radio size={14} color="var(--accent-primary)" /> 方式二：纯无线 6 位配对码配对（iOS 27+）
+              <Radio size={14} color="var(--accent-text)" /> 方式二：纯无线 6 位配对码配对（iOS 27+）
             </div>
             {isHosting && (
-              <span style={{ fontSize: 10.5, color: "var(--accent-primary)", fontWeight: 600 }}>广播中...</span>
+              <span style={{ fontSize: 10.5, color: "var(--accent-text)", fontWeight: 600 }}>广播中...</span>
             )}
           </div>
           <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
@@ -363,7 +445,7 @@ export const WirelessModal: React.FC<{
                 padding: "10px 12px",
                 borderRadius: 10,
                 background: "rgba(10, 122, 255, 0.1)",
-                color: "var(--accent-primary)",
+                color: "var(--accent-text)",
                 border: "1px dashed rgba(10, 122, 255, 0.45)",
               }}
             >
@@ -437,8 +519,9 @@ export const WirelessModal: React.FC<{
                   </div>
                   <button
                     className="btn"
-                    style={{ padding: 5, background: "transparent", color: "var(--accent-red)" }}
+                    style={{ padding: 5, minWidth: 28, minHeight: 28, background: "transparent", color: "var(--accent-red-text)" }}
                     title="移除该无线配对凭证"
+                    aria-label="移除该无线配对凭证"
                     onClick={async () => {
                       const s = await api.deleteWirelessRecord(rec.identifier);
                       setStatus(s);
